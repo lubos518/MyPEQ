@@ -38,6 +38,11 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>MyPEQ uses a local loopback connection between its MediaDevice extension and audio engine to apply parametric EQ in real time.</string>
 	<key>NSMicrophoneUsageDescription</key>

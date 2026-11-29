@@ -257,6 +257,13 @@ public struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(.orange)
             }
+
+            if let errorMessage = audioEngine.lastErrorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -267,8 +274,14 @@ public struct ContentView: View {
         if audioEngine.isLoopbackDetected {
             return "Loopback"
         }
+        if !audioEngine.isEngineRunning && audioEngine.lastErrorMessage != nil {
+            return "Audio Error"
+        }
         if audioEngine.isStreamingAudio {
             return "Streaming"
+        }
+        if !audioEngine.isEngineRunning {
+            return "Starting"
         }
         return audioEngine.isReceiverListening ? "Ready" : "Starting"
     }
@@ -277,10 +290,13 @@ public struct ContentView: View {
         if audioEngine.isLoopbackDetected {
             return .orange
         }
+        if !audioEngine.isEngineRunning && audioEngine.lastErrorMessage != nil {
+            return .orange
+        }
         if audioEngine.isStreamingAudio {
             return .green
         }
-        return audioEngine.isReceiverListening ? .accentColor : .secondary
+        return (audioEngine.isReceiverListening && audioEngine.isEngineRunning) ? .accentColor : .secondary
     }
 
     private var routeSummaryText: String {

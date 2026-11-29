@@ -20,7 +20,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-#define ET_LINK_PORT 47101
+#define ET_LINK_PORT 47102
 #define ET_LINK_HOST "127.0.0.1"
 
 /// 送り手（拡張側）。接続は自動で張り直す。

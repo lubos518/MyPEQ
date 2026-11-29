@@ -127,7 +127,7 @@ final class EffeTuneLiveExtension: MediaDeviceExtension, RealtimeSampleHandling 
     /// この形のまま TestFlight へ出したビルド（3eafecb の build 26 ほか）が建っている。
     static let linkEndpoint: NWEndpoint = .hostPort(
         host: .ipv4(.loopback),
-        port: NWEndpoint.Port(rawValue: UInt16(ET_LINK_PORT)) ?? 47101
+        port: NWEndpoint.Port(rawValue: UInt16(ET_LINK_PORT)) ?? 47102
     )
 
     /// **requiredNetworkEndpoints には実在して到達できる口を渡す。**

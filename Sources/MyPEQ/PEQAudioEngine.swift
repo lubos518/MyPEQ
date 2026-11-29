@@ -151,7 +151,7 @@ public final class PEQAudioEngine: ObservableObject {
         if UserDefaults.standard.object(forKey: Self.masterEnabledDefaultsKey) != nil {
             self.isMasterEnabled = UserDefaults.standard.bool(forKey: Self.masterEnabledDefaultsKey)
         }
-        // Keep 127.0.0.1:47101 open immediately so MediaDeviceExtension can connect at any time.
+        // Keep 127.0.0.1:47102 (ET_LINK_PORT) open immediately so MediaDeviceExtension can connect at any time.
         self.isReceiverListening = MyPEQReceiverStart()
         installSessionObservers()
     }
@@ -169,6 +169,9 @@ public final class PEQAudioEngine: ObservableObject {
             isReceiverListening = MyPEQReceiverStart()
         } else {
             isReceiverListening = true
+        }
+        if !isReceiverListening {
+            lastErrorMessage = "Loopback socket bind failed on port \(ET_LINK_PORT)."
         }
 
         configureAudioSession()
@@ -238,9 +241,25 @@ public final class PEQAudioEngine: ObservableObject {
             try? session.setPreferredSampleRate(Self.linkFixedSampleRate)
             try session.setActive(true)
             pinInputToBuiltInMic(session)
+
+            let nameStem = String(cString: MyPEQReceiverGetServiceName())
+            let onVirtualNow = session.currentRoute.outputs.contains {
+                $0.portName.localizedCaseInsensitiveContains(nameStem)
+                    || $0.portName.localizedCaseInsensitiveContains("EffectDeck")
+            }
+            if !onVirtualNow {
+                try? session.overrideOutputAudioPort(.none)
+                isSpeakerOverrideActive = false
+                routeEscapeAttempts = 0
+                lastRouteEscapeTime = 0
+            }
+            if isReceiverListening {
+                lastErrorMessage = nil
+            }
         } catch {
-            logger.error("AVAudioSession configuration failed: \(error.localizedDescription, privacy: .public)")
-            lastErrorMessage = error.localizedDescription
+            let ns = error as NSError
+            logger.error("AVAudioSession configuration failed: \(ns.domain, privacy: .public) \(ns.code) \(ns.localizedDescription, privacy: .public)")
+            lastErrorMessage = "AudioSession \(ns.domain) (\(ns.code)): \(ns.localizedDescription)"
         }
     }
 
@@ -284,9 +303,13 @@ public final class PEQAudioEngine: ObservableObject {
         do {
             try engine.start()
             isEngineRunning = engine.isRunning
+            if isEngineRunning && isReceiverListening {
+                lastErrorMessage = nil
+            }
         } catch {
-            logger.error("AVAudioEngine start failed: \(error.localizedDescription, privacy: .public)")
-            lastErrorMessage = error.localizedDescription
+            let ns = error as NSError
+            logger.error("AVAudioEngine start failed: \(ns.domain, privacy: .public) \(ns.code) \(ns.localizedDescription, privacy: .public)")
+            lastErrorMessage = "AudioEngine \(ns.domain) (\(ns.code)): \(ns.localizedDescription)"
             isEngineRunning = false
         }
     }
@@ -527,6 +550,10 @@ public final class PEQAudioEngine: ObservableObject {
         let running = engine.isRunning
         if isEngineRunning != running {
             isEngineRunning = running
+        }
+
+        if isLoopbackDetected {
+            refreshRouteState()
         }
 
         let frames = MyPEQReceiverGetBufferedFrames()
