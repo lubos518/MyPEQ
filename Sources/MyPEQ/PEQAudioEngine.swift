@@ -162,6 +162,7 @@ public final class PEQAudioEngine: ObservableObject {
             return
         }
 
+        isInterrupted = false
         lastStartAttempt = ProcessInfo.processInfo.systemUptime
         lastErrorMessage = nil
 
@@ -239,6 +240,7 @@ public final class PEQAudioEngine: ObservableObject {
                 options: [.defaultToSpeaker, .mixWithOthers, .allowBluetoothA2DP]
             )
             try? session.setPreferredSampleRate(Self.linkFixedSampleRate)
+            try? session.setPreferredIOBufferDuration(0.005)
             try session.setActive(true)
             pinInputToBuiltInMic(session)
 
@@ -277,9 +279,14 @@ public final class PEQAudioEngine: ObservableObject {
 
     private func rebuildAndStartGraph() {
         engine.stop()
+        if let sourceNode {
+            engine.detach(sourceNode)
+            self.sourceNode = nil
+        }
+        if eqNode.engine != nil {
+            engine.detach(eqNode)
+        }
         engine.reset()
-        engine = AVAudioEngine()
-        eqNode = AVAudioUnitEQ(numberOfBands: APOParser.maxHardwareBands)
 
         // ETLinkReceiver delivers 48 kHz 32-bit Float32 stereo frames from MyPEQExtension.
         // Keeping the DSP graph fixed at 48 kHz lets mainMixerNode->outputNode handle any
@@ -403,6 +410,8 @@ public final class PEQAudioEngine: ObservableObject {
                 Task { @MainActor [weak self] in
                     self?.isInterrupted = false
                     self?.stop(keepListening: true)
+                    self?.engine = AVAudioEngine()
+                    self?.eqNode = AVAudioUnitEQ(numberOfBands: APOParser.maxHardwareBands)
                     self?.start()
                 }
             }
@@ -440,15 +449,11 @@ public final class PEQAudioEngine: ObservableObject {
 
         switch type {
         case .began:
+            stop(keepListening: true)
             isInterrupted = true
-            isEngineRunning = false
         case .ended:
             isInterrupted = false
-            configureAudioSession()
-            if !engine.isRunning {
-                rebuildAndStartGraph()
-                applyCurrentParameters()
-            }
+            start()
         @unknown default:
             break
         }

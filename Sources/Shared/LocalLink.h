@@ -17,11 +17,26 @@
 //  端数はバイト単位で持ち越し、ヘッダで毎チャンク検算する。送受とも ETLinkCodec.{h,c} の実装。
 
 #import <Foundation/Foundation.h>
+#include <stdbool.h>
+#include <stddef.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
 #define ET_LINK_PORT 47102
 #define ET_LINK_HOST "127.0.0.1"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// Copies this device's active non-loopback LAN IPv4 address (preferring en0,
+/// excluding 127.0.0.0/8, 169.254.0.0/16, cellular pdp_ip*, and VPN utun*/ipsec*)
+/// into outBuf (must be >= 16 bytes). Returns true if a valid LAN IPv4 was found.
+bool ETLinkCopyLocalLANIPv4(char *outBuf, size_t bufLen);
+
+#ifdef __cplusplus
+}
+#endif
 
 /// 送り手（拡張側）。接続は自動で張り直す。
 @interface ETLinkSender : NSObject

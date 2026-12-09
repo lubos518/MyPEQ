@@ -130,6 +130,51 @@ final class EffeTuneLiveExtension: MediaDeviceExtension, RealtimeSampleHandling 
         port: NWEndpoint.Port(rawValue: UInt16(ET_LINK_PORT)) ?? 47102
     )
 
+    private static func currentEndpoints() -> [NWEndpoint] {
+        let port = NWEndpoint.Port(rawValue: UInt16(ET_LINK_PORT)) ?? 47102
+        var endpoints: [NWEndpoint] = [
+            .hostPort(host: .ipv4(.loopback), port: port),
+            .hostPort(host: .ipv6(.loopback), port: port)
+        ]
+        var lanBuf = [CChar](repeating: 0, count: 64)
+        let hasLAN = lanBuf.withUnsafeMutableBufferPointer { buf -> Bool in
+            guard let base = buf.baseAddress else { return false }
+            return ETLinkCopyLocalLANIPv4(base, buf.count)
+        }
+        if hasLAN {
+            let lanStr = String(cString: lanBuf)
+            if let v4 = IPv4Address(lanStr) {
+                endpoints.append(.hostPort(host: .ipv4(v4), port: port))
+            }
+        }
+        return endpoints
+    }
+
+    private static func buildOutputDevice(endpoints: [NWEndpoint]) -> MediaOutputDevice? {
+        MediaOutputDevice(
+            id: Self.deviceUUID,
+            displayName: ET_ROUTE_NAME,
+            capabilities: [.realtimeAudioStreaming],
+            canGroupWithCurrentlyActivatedDevices: false,
+            deviceType: .hifiSpeaker,
+            volumeControl: .none,
+            canMute: false,
+            requiredNetworkEndpoints: endpoints,
+            txtRecords: [],
+            supportsSimultaneousSessions: false
+        )
+    }
+
+    private func makeLocalDevice() -> MediaOutputDevice? {
+        let eps = Self.currentEndpoints()
+        log.notice("endpoints=\(eps.map { $0.debugDescription }.joined(separator: ","), privacy: .public)")
+        if let dev = Self.buildOutputDevice(endpoints: eps) {
+            return dev
+        }
+        log.notice("multi-endpoint MediaOutputDevice init returned nil; falling back to 127.0.0.1")
+        return Self.buildOutputDevice(endpoints: [Self.linkEndpoint])
+    }
+
     /// **requiredNetworkEndpoints には実在して到達できる口を渡す。**
     ///
     /// ここが 127.0.0.1:**0** になっていた。選ぶと 1.5 秒でスピーカーへ戻る症状で、
@@ -197,44 +242,12 @@ final class EffeTuneLiveExtension: MediaDeviceExtension, RealtimeSampleHandling 
     /// 所見の「次の一手」どおり Debug レベルで録り直す:
     ///   log stream --device --level debug --predicate 'subsystem == "com.apple.coremedia"
     ///     AND (eventMessage CONTAINS "FigRoutingManager" OR eventMessage CONTAINS "customEndpoint")'
-    private lazy var localDevice: MediaOutputDevice? = {
-        let eps: [NWEndpoint] = [Self.linkEndpoint]
-        // privacy: .public にしないと <private> で潰れる。直ったかどうかはこの行で見る。
-        log.notice("endpoints=\(eps.map { $0.debugDescription }.joined(separator: ","), privacy: .public)")
-        return MediaOutputDevice(
-            id: Self.deviceUUID,
-            displayName: ET_ROUTE_NAME,
-            capabilities: [.realtimeAudioStreaming],
-            canGroupWithCurrentlyActivatedDevices: false,
-            deviceType: .hifiSpeaker,
-            // **音量はこちらで持たない。**
-            // .relative だと Now Playing（ロック画面やコントロールセンター）に
-            // + と − のボタンが出る。押されると setVolume が来て、
-            // こちらが掛けた減衰と、鎖に入れた Volume と、端末の音量とで
-            // 三重に掛かる。選択肢は none / absolute / relative の 3 つで、
-            // none にするとボタンごと出なくなる（MediaDevice.swiftinterface:125-128）。
-            // 音量は鎖の Volume か端末の音量ボタンで変える。
-            // canMute も同じ理由で外す。鎖の頭の電源を切れば素通しになる。
-            volumeControl: .none,
-            canMute: false,
-            requiredNetworkEndpoints: eps,
-            // **空のまま。**コントロールセンターの字はここを通らない。
-            // 一覧の 1 行目は displayName（ET_ROUTE_NAME）、タップして出る 2 行目は
-            // Info.plist の UTTypeDescription（2026-09-17 に実機で確認。model と
-            // manufacturer をここに入れても 2 行目は変わらなかった。手元のログ
-            // docs/connect-log.md の「コントロールセンターの 2 行目は UTTypeDescription」。
-            // リポジトリには入っていない）。
-            txtRecords: [],
-            supportsSimultaneousSessions: false
-        )
-    }()
-
     required init() {
         log.notice("EffeTuneLiveExtension init")
     }
 
     func startDeviceDiscovery() {
-        guard let dev = localDevice else {
+        guard let dev = makeLocalDevice() else {
             log.error("MediaOutputDevice の init が nil を返した。endpoints の渡し方を変える")
             routingManager.discoveryFailed(MediaDeviceError(.discoveryFailed))
             return

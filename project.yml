@@ -41,10 +41,8 @@ targets:
           - $(SRCROOT)/Sources/Shared
     dependencies:
       - sdk: AVFoundation.framework
-      - sdk: AVKit.framework
       - sdk: AudioToolbox.framework
       - sdk: CoreAudio.framework
-      - sdk: MediaPlayer.framework
       - sdk: Network.framework
       - sdk: UniformTypeIdentifiers.framework
       - target: MyPEQExtension

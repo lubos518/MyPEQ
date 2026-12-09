@@ -5,16 +5,20 @@
 
 #import "LocalLink.h"
 #import "ETLinkCodec.h"
+#import <Network/Network.h>
 #import <arpa/inet.h>
 #import <errno.h>
 #import <fcntl.h>
+#import <ifaddrs.h>
 #import <mach/mach.h>
 #import <math.h>
+#import <net/if.h>
 #import <netinet/in.h>
 #import <netinet/tcp.h>
 #import <os/log.h>
 #import <pthread.h>
 #import <stdatomic.h>
+#import <stdio.h>
 #import <string.h>
 #import <sys/socket.h>
 #import <time.h>
@@ -28,6 +32,163 @@ static os_log_t ETLinkLog(void) {
     l = os_log_create("cz.lubos.mypeq", "link");
   });
   return l;
+}
+
+bool ETLinkCopyLocalLANIPv4(char *outBuf, size_t bufLen) {
+  if (!outBuf || bufLen < INET_ADDRSTRLEN)
+    return false;
+  outBuf[0] = '\0';
+
+  struct ifaddrs *ifap = NULL;
+  if (getifaddrs(&ifap) != 0 || !ifap)
+    return false;
+
+  char best[INET_ADDRSTRLEN] = {0};
+  int bestPriority = 0;
+
+  for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+    if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
+      continue;
+    if (!(ifa->ifa_flags & IFF_UP) || (ifa->ifa_flags & IFF_LOOPBACK))
+      continue;
+    if (!ifa->ifa_name)
+      continue;
+
+    const char *name = ifa->ifa_name;
+    if (strncmp(name, "pdp_ip", 6) == 0 || strncmp(name, "utun", 4) == 0 ||
+        strncmp(name, "ipsec", 5) == 0 || strncmp(name, "ppp", 3) == 0)
+      continue;
+
+    const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+    uint32_t hostOrder = ntohl(sin->sin_addr.s_addr);
+    if (hostOrder == 0)
+      continue;
+    if ((hostOrder >> 24) == 127)
+      continue;
+    if ((hostOrder >> 16) == 0xA9FE) // 169.254.0.0/16 link-local
+      continue;
+    if ((hostOrder >> 28) >= 0xE) // multicast/reserved
+      continue;
+
+    int priority = 1;
+    if (strcmp(name, "en0") == 0) {
+      priority = 3;
+    } else if (strncmp(name, "en", 2) == 0 || strncmp(name, "bridge", 6) == 0) {
+      priority = 2;
+    }
+
+    if (priority > bestPriority) {
+      char tmp[INET_ADDRSTRLEN] = {0};
+      if (inet_ntop(AF_INET, &sin->sin_addr, tmp, sizeof(tmp)) != NULL) {
+        strlcpy(best, tmp, sizeof(best));
+        bestPriority = priority;
+      }
+    }
+  }
+
+  freeifaddrs(ifap);
+  if (bestPriority > 0) {
+    strlcpy(outBuf, best, bufLen);
+    return true;
+  }
+  return false;
+}
+
+static BOOL ETIsOwnLocalAddress(const struct sockaddr *sa) {
+  if (!sa)
+    return NO;
+
+  if (sa->sa_family == AF_INET) {
+    uint32_t addr = ((const struct sockaddr_in *)sa)->sin_addr.s_addr;
+    if ((ntohl(addr) >> 24) == 127)
+      return YES;
+
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) != 0 || !ifap)
+      return NO;
+    BOOL matched = NO;
+    for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+      if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
+        continue;
+      if (!(ifa->ifa_flags & IFF_UP))
+        continue;
+      if (((const struct sockaddr_in *)ifa->ifa_addr)->sin_addr.s_addr == addr) {
+        matched = YES;
+        break;
+      }
+    }
+    freeifaddrs(ifap);
+    return matched;
+  }
+
+  if (sa->sa_family == AF_INET6) {
+    const struct in6_addr *a6 = &((const struct sockaddr_in6 *)sa)->sin6_addr;
+    if (IN6_IS_ADDR_LOOPBACK(a6))
+      return YES;
+    if (IN6_IS_ADDR_V4MAPPED(a6)) {
+      uint32_t v4 = 0;
+      memcpy(&v4, &a6->s6_addr[12], sizeof(v4));
+      if ((ntohl(v4) >> 24) == 127)
+        return YES;
+      struct ifaddrs *ifap = NULL;
+      if (getifaddrs(&ifap) != 0 || !ifap)
+        return NO;
+      BOOL matched = NO;
+      for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
+          continue;
+        if (!(ifa->ifa_flags & IFF_UP))
+          continue;
+        if (((const struct sockaddr_in *)ifa->ifa_addr)->sin_addr.s_addr == v4) {
+          matched = YES;
+          break;
+        }
+      }
+      freeifaddrs(ifap);
+      return matched;
+    }
+
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) != 0 || !ifap)
+      return NO;
+    BOOL matched = NO;
+    for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+      if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET6)
+        continue;
+      if (!(ifa->ifa_flags & IFF_UP))
+        continue;
+      const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
+      if (memcmp(&sin6->sin6_addr, a6, sizeof(*a6)) == 0) {
+        matched = YES;
+        break;
+      }
+    }
+    freeifaddrs(ifap);
+    return matched;
+  }
+
+  return NO;
+}
+
+static void ETFormatSockaddr(const struct sockaddr *sa, char *buf, size_t len) {
+  if (!buf || len == 0)
+    return;
+  buf[0] = '\0';
+  if (!sa) {
+    strlcpy(buf, "?", len);
+    return;
+  }
+  if (sa->sa_family == AF_INET) {
+    const struct sockaddr_in *sin = (const struct sockaddr_in *)sa;
+    if (!inet_ntop(AF_INET, &sin->sin_addr, buf, (socklen_t)len))
+      strlcpy(buf, "v4?", len);
+  } else if (sa->sa_family == AF_INET6) {
+    const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)sa;
+    if (!inet_ntop(AF_INET6, &sin6->sin6_addr, buf, (socklen_t)len))
+      strlcpy(buf, "v6?", len);
+  } else {
+    strlcpy(buf, "other", len);
+  }
 }
 
 // ---- 線の形式 ----
@@ -91,19 +252,27 @@ static os_log_t ETLinkLog(void) {
 // 作れなかったとき、起こし役の wait が失敗したときも同じ形に落ちる）。
 // 2ms の粒が受け手の谷の下限を決めていた経緯
 // （ET_LINK_TARGET_FRAMES = 1024 は実機で詰めた値）は変えていない。
-#define TX_WAIT_NS (200ull * NSEC_PER_MSEC)
-#define TX_WAIT_LEEWAY_NS (100ull * NSEC_PER_MSEC)
+#define TX_WAIT_NS (150ull * NSEC_PER_MSEC)
+#define TX_WAIT_LEEWAY_NS (30ull * NSEC_PER_MSEC)
+#define TX_CONNECT_TIMEOUT_NS (450ull * NSEC_PER_MSEC)
 // 起こし役が使えないときだけ使う、繋がっている側の周期（前の 2ms・leeway 0）。
 #define TX_LIVE_NS (2ull * NSEC_PER_MSEC)
 // 送り手のタイマーに入れてある周期。
 typedef enum {
-  ETLinkTimerWait, // 繋がっていない: 200ms で connect を試す
+  ETLinkTimerWait, // 繋がっていない: 150ms で非ブロッキング接続の進行と再試行を見る
   ETLinkTimerOff,  // 繋がっている: 止める（起こすのは音を積んだときと WRITE）
   ETLinkTimerLive, // 繋がっているが起こし役が居ない: 前の 2ms
 } ETLinkTimerMode;
 
+typedef struct {
+  BOOL useNW;
+  int family;
+  char host[INET6_ADDRSTRLEN];
+} ETConnectCandidate;
+
 @implementation ETLinkSender {
   int _fd;
+  int _connectingFd;
   dispatch_queue_t _q;
   dispatch_source_t _timer;
   float *_ring;
@@ -131,12 +300,21 @@ typedef enum {
   // true のあいだは音のスレッドから起こさない。起こしたあと pump が読み位置を
   // 見るまでと、送れずに書き込み可能を待っているあいだ。
   _Atomic bool _kickPending;
-  // 繋がっているか（音のスレッドが読む。_fd は _q の持ち物なので別に持つ）。
+  // 繋がっているか（音のスレッドと reportStatus が読む。ソケット状態は _q の持ち物）。
   _Atomic bool _live;
   // 送れなかったとき、書き込み可能になるのを待つ通知。
   // 繋がった fd ごとに作り、fd を閉じるのはこの cancel handler だけ。
   dispatch_source_t _writable;
   BOOL _writableArmed;
+
+  // Network.framework (nw_connection_t) + 非ブロッキング BSD 接続管理（すべて _q 上のみ）。
+  nw_connection_t _nwConn;
+  BOOL _nwReady;
+  BOOL _nwSendInFlight;
+  nw_connection_t _connectingNW;
+  dispatch_source_t _connectingSrc;
+  uint64_t _connectStartedNs;
+  uint32_t _attemptIndex;
 }
 
 // 音のスレッドの入口（ETLinkSenderPushInterleaved）が引く。
@@ -156,6 +334,7 @@ static __unsafe_unretained ETLinkSender *gLinkSender;
 - (instancetype)init {
   if ((self = [super init])) {
     _fd = -1;
+    _connectingFd = -1;
     _q =
         dispatch_queue_create("cz.lubos.mypeq.link.send", DISPATCH_QUEUE_SERIAL);
     _ring = calloc(ET_LINK_SEND_RING_SAMPLES, sizeof(float));
@@ -227,10 +406,21 @@ static void *ETLinkKickThread(void *arg) {
 }
 
 - (BOOL)connected {
-  return _fd >= 0;
+  return atomic_load_explicit(&_live, memory_order_acquire);
+}
+
+- (BOOL)isConnectedOnQueue {
+  return (_fd >= 0 || (_nwReady && _nwConn != nil));
 }
 
 - (void)start {
+  __weak typeof(self) weak = self;
+  dispatch_async(_q, ^{
+    [weak startOnQueue];
+  });
+}
+
+- (void)startOnQueue {
   if (_running)
     return;
   _running = YES;
@@ -242,6 +432,7 @@ static void *ETLinkKickThread(void *arg) {
   _sentFrames = 0;
   _pumpCount = 0;
   _sendCalls = 0;
+  _attemptIndex = 0;
   _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _q);
   // **まだ繋がっていないので遅い側から始める。**
   // DISPATCH_TIME_NOW から始めるので、**最初の 1 回は必ずすぐ撃つ**。
@@ -263,8 +454,9 @@ static void *ETLinkKickThread(void *arg) {
 /// WRITE）。 起こし役を作れなかったときだけ、繋がっている側も 2ms で回す。
 /// 呼ぶのは _q の上（pump の中）だけ。
 - (void)retimePump {
+  BOOL conn = [self isConnectedOnQueue];
   ETLinkTimerMode mode =
-      (_fd < 0) ? ETLinkTimerWait
+      (!conn) ? ETLinkTimerWait
       : atomic_load_explicit(&_kickReady, memory_order_acquire)
           ? ETLinkTimerOff
           : ETLinkTimerLive;
@@ -291,24 +483,52 @@ static void *ETLinkKickThread(void *arg) {
 - (void)stop {
   // 音のスレッドがこれ以上起こさないように、まず落とす。
   atomic_store_explicit(&_live, false, memory_order_release);
+  __weak typeof(self) weak = self;
+  dispatch_async(_q, ^{
+    [weak stopOnQueue];
+  });
+}
+
+- (void)stopOnQueue {
   _running = NO;
   if (_timer) {
     dispatch_source_cancel(_timer);
     _timer = nil;
   }
-  dispatch_async(_q, ^{
-    [self dropConnection];
-  });
+  [self dropConnection];
   os_log(ETLinkLog(), "sender 停止 sent=%llu", (unsigned long long)_sentFrames);
 }
 
-/// 接続を捨てて、200ms 間隔の再試行へ戻る。呼ぶのは _q の上だけ。
+- (void)cancelPendingAttempt {
+  if (_connectingNW) {
+    nw_connection_t c = _connectingNW;
+    _connectingNW = nil;
+    nw_connection_cancel(c);
+  }
+  if (_connectingSrc) {
+    dispatch_source_t src = _connectingSrc;
+    _connectingSrc = nil;
+    _connectingFd = -1;
+    dispatch_source_cancel(src);
+  }
+  _connectStartedNs = 0;
+}
+
+/// 接続を捨てて、150ms 間隔の再試行へ戻る。呼ぶのは _q の上だけ。
 /// fd は _writable の cancel handler が閉じる（ここでは閉じない）。
 /// 監視中の fd を先に閉じると未定義で、cancel handler は libdispatch が
-/// 登録を外したあとに呼ばれる。_fd は先に -1 にするので connected はすぐ false
+/// 登録を外したあとに呼ばれる。_fd は先に -1 にするので isConnectedOnQueue はすぐ false
 /// になる。
 - (void)dropConnection {
   atomic_store_explicit(&_live, false, memory_order_release);
+  [self cancelPendingAttempt];
+  if (_nwConn) {
+    nw_connection_t c = _nwConn;
+    _nwConn = nil;
+    _nwReady = NO;
+    _nwSendInFlight = NO;
+    nw_connection_cancel(c);
+  }
   if (_writable) {
     dispatch_source_cancel(_writable);
     // 一度も resume していない（または suspend 中の）source は
@@ -354,36 +574,11 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   }
 }
 
-- (void)ensureConnected {
-  if (_fd >= 0)
-    return;
-  int fd = socket(AF_INET, SOCK_STREAM, 0);
-  if (fd < 0) {
-    os_log_error(ETLinkLog(), "socket 失敗 errno=%d", errno);
-    return;
-  }
-  int one = 1;
-  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-  // 本体が落ちた（スワイプで閉じた・jetsam）直後の send は EPIPE になる。
-  // これが無いと SIGPIPE で拡張ごと死ぬ。EPIPE は下の flushPending が
-  // ふつうの送信失敗として受け、再接続の待ちへ戻る。
-  setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-
-  struct sockaddr_in a;
-  memset(&a, 0, sizeof(a));
-  a.sin_family = AF_INET;
-  a.sin_port = htons(ET_LINK_PORT);
-  inet_pton(AF_INET, ET_LINK_HOST, &a.sin_addr);
-
-  if (connect(fd, (struct sockaddr *)&a, sizeof(a)) != 0) {
-    static int logged = 0;
-    if (logged++ < 5)
-      os_log_error(ETLinkLog(), "ET connect 失敗 errno=%d", errno);
+- (void)promoteConnectedSocket:(int)fd host:(const char *)hostStr {
+  if (!_running || [self isConnectedOnQueue]) {
     close(fd);
     return;
   }
-  int fl = fcntl(fd, F_GETFL, 0);
-  fcntl(fd, F_SETFL, fl | O_NONBLOCK);
   _fd = fd;
   // 書き込み可能を待つ通知。ここでは作るだけで、送れなくなったとき
   // （armWritable）に初めて resume する。
@@ -403,7 +598,278 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   // ヘッダにならない。持ち越しはここで捨てる。
   _txLen = _txOff = 0;
   _txSamples = 0;
-  os_log_error(ETLinkLog(), "ET connect 成功 port=%d", ET_LINK_PORT);
+  atomic_store_explicit(&_kickPending, false, memory_order_release);
+  atomic_store_explicit(&_live, true, memory_order_release);
+  os_log_error(ETLinkLog(), "ET connect 成功 (BSD) host=%{public}s port=%d",
+               hostStr ? hostStr : "?", ET_LINK_PORT);
+  [self retimePump];
+  [self pump];
+}
+
+- (void)startNWAttemptWithHost:(const char *)hostStr now:(uint64_t)now {
+  char portStr[16];
+  snprintf(portStr, sizeof(portStr), "%d", ET_LINK_PORT);
+  nw_endpoint_t ep = nw_endpoint_create_host(hostStr, portStr);
+  nw_parameters_t params = nw_parameters_create_secure_tcp(
+      NW_PARAMETERS_DISABLE_PROTOCOL, ^(nw_protocol_options_t tcp_opts) {
+        nw_tcp_options_set_no_delay(tcp_opts, true);
+      });
+  nw_connection_t conn = nw_connection_create(ep, params);
+  if (!conn) {
+    _attemptIndex++;
+    return;
+  }
+
+  _connectingNW = conn;
+  _connectStartedNs = now;
+  NSString *hostObj = [NSString stringWithUTF8String:hostStr];
+  nw_connection_set_queue(conn, _q);
+
+  __weak typeof(self) weak = self;
+  __weak nw_connection_t weakConn = conn;
+  nw_connection_set_state_changed_handler(
+      conn, ^(nw_connection_state_t state, nw_error_t _Nullable error) {
+        ETLinkSender *s = weak;
+        nw_connection_t c = weakConn;
+        if (!s || !c)
+          return;
+        int errCode = error ? nw_error_get_error_code(error) : 0;
+
+        if (c == s->_connectingNW) {
+          switch (state) {
+          case nw_connection_state_ready: {
+            if (!s->_running || [s isConnectedOnQueue]) {
+              s->_connectingNW = nil;
+              nw_connection_cancel(c);
+              return;
+            }
+            s->_connectingNW = nil;
+            s->_connectStartedNs = 0;
+            s->_nwConn = c;
+            s->_nwReady = YES;
+            s->_nwSendInFlight = NO;
+            s->_r = atomic_load(&s->_w);
+            s->_txLen = s->_txOff = 0;
+            s->_txSamples = 0;
+            atomic_store_explicit(&s->_kickPending, false, memory_order_release);
+            atomic_store_explicit(&s->_live, true, memory_order_release);
+            os_log_error(ETLinkLog(),
+                         "ET connect 成功 (NW) host=%{public}@ port=%d",
+                         hostObj, ET_LINK_PORT);
+            [s retimePump];
+            [s pump];
+            break;
+          }
+          case nw_connection_state_waiting: {
+            static int waitingLogged = 0;
+            if (waitingLogged++ < 15) {
+              nw_path_t path = nw_connection_copy_current_path(c);
+              nw_path_status_t st =
+                  path ? nw_path_get_status(path) : nw_path_status_invalid;
+              nw_path_unsatisfied_reason_t reason =
+                  path ? nw_path_get_unsatisfied_reason(path)
+                       : nw_path_unsatisfied_reason_not_available;
+              os_log_error(ETLinkLog(),
+                           "ET connect waiting (NW) host=%{public}@ err=%d path=%d reason=%d",
+                           hostObj, errCode, (int)st, (int)reason);
+            }
+            break;
+          }
+          case nw_connection_state_failed: {
+            static int failedLogged = 0;
+            if (failedLogged++ < 15) {
+              os_log_error(ETLinkLog(),
+                           "ET connect 失敗 (NW) host=%{public}@ err=%d",
+                           hostObj, errCode);
+            }
+            s->_connectingNW = nil;
+            s->_connectStartedNs = 0;
+            s->_attemptIndex++;
+            nw_connection_cancel(c);
+            break;
+          }
+          case nw_connection_state_cancelled: {
+            s->_connectingNW = nil;
+            s->_connectStartedNs = 0;
+            s->_attemptIndex++;
+            break;
+          }
+          default:
+            break;
+          }
+        } else if (c == s->_nwConn) {
+          if (state == nw_connection_state_failed ||
+              state == nw_connection_state_cancelled) {
+            os_log_error(ETLinkLog(), "ET NW 接続断 host=%{public}@ err=%d",
+                         hostObj, errCode);
+            [s dropConnection];
+          }
+        }
+      });
+
+  nw_connection_start(conn);
+}
+
+- (void)startBSDAttemptWithFamily:(int)family
+                             host:(const char *)hostStr
+                              now:(uint64_t)now {
+  int fd = socket(family, SOCK_STREAM, 0);
+  if (fd < 0) {
+    static int sockLogged = 0;
+    if (sockLogged++ < 10)
+      os_log_error(ETLinkLog(), "ET socket 失敗 errno=%d", errno);
+    _attemptIndex++;
+    return;
+  }
+  int one = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  // 本体が落ちた（スワイプで閉じた・jetsam）直後の send は EPIPE になる。
+  // これが無いと SIGPIPE で拡張ごと死ぬ。EPIPE は下の flushPending が
+  // ふつうの送信失敗として受け、再接続の待ちへ戻る。
+  setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+
+  int fl = fcntl(fd, F_GETFL, 0);
+  if (fl >= 0) {
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+  }
+
+  struct sockaddr_storage ss;
+  socklen_t saLen = 0;
+  memset(&ss, 0, sizeof(ss));
+  if (family == AF_INET) {
+    struct sockaddr_in *a4 = (struct sockaddr_in *)&ss;
+    a4->sin_family = AF_INET;
+    a4->sin_port = htons(ET_LINK_PORT);
+    if (inet_pton(AF_INET, hostStr, &a4->sin_addr) != 1) {
+      close(fd);
+      _attemptIndex++;
+      return;
+    }
+    saLen = sizeof(*a4);
+  } else {
+    struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&ss;
+    a6->sin6_family = AF_INET6;
+    a6->sin6_port = htons(ET_LINK_PORT);
+    if (inet_pton(AF_INET6, hostStr, &a6->sin6_addr) != 1) {
+      close(fd);
+      _attemptIndex++;
+      return;
+    }
+    saLen = sizeof(*a6);
+  }
+
+  if (connect(fd, (struct sockaddr *)&ss, saLen) == 0) {
+    [self promoteConnectedSocket:fd host:hostStr];
+    return;
+  }
+
+  int err = errno;
+  if (err != EINPROGRESS) {
+    static int immediateLogged = 0;
+    if (immediateLogged++ < 15) {
+      os_log_error(ETLinkLog(),
+                   "ET connect 即失敗 (BSD) host=%{public}s errno=%d",
+                   hostStr, err);
+    }
+    close(fd);
+    _attemptIndex++;
+    return;
+  }
+
+  NSString *hostObj = [NSString stringWithUTF8String:hostStr];
+  _connectingFd = fd;
+  _connectStartedNs = now;
+  __block BOOL promoteOnCancel = NO;
+  dispatch_source_t src =
+      dispatch_source_create(DISPATCH_SOURCE_TYPE_WRITE, (uintptr_t)fd, 0, _q);
+  _connectingSrc = src;
+
+  __weak typeof(self) weak = self;
+  __weak dispatch_source_t weakSrc = src;
+  dispatch_source_set_event_handler(src, ^{
+    ETLinkSender *s = weak;
+    dispatch_source_t theSrc = weakSrc;
+    if (!s || !theSrc || s->_connectingSrc != theSrc)
+      return;
+
+    int soErr = 0;
+    socklen_t slen = sizeof(soErr);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &slen) != 0) {
+      soErr = errno ? errno : EIO;
+    }
+    s->_connectingSrc = nil;
+    s->_connectingFd = -1;
+    s->_connectStartedNs = 0;
+    if (soErr == 0 && s->_running && ![s isConnectedOnQueue]) {
+      promoteOnCancel = YES;
+    } else {
+      static int bsdErrLogged = 0;
+      if (bsdErrLogged++ < 15) {
+        os_log_error(ETLinkLog(),
+                     "ET connect 失敗 (BSD) host=%{public}@ errno=%d",
+                     hostObj, soErr);
+      }
+      s->_attemptIndex++;
+    }
+    dispatch_source_cancel(theSrc);
+  });
+  dispatch_source_set_cancel_handler(src, ^{
+    ETLinkSender *s = weak;
+    if (promoteOnCancel && s && s->_running && ![s isConnectedOnQueue]) {
+      [s promoteConnectedSocket:fd host:hostObj.UTF8String];
+    } else {
+      close(fd);
+    }
+  });
+  dispatch_resume(src);
+}
+
+- (void)ensureConnected {
+  if ([self isConnectedOnQueue])
+    return;
+
+  uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+  if (_connectingNW != nil || _connectingSrc != nil) {
+    if (now >= _connectStartedNs &&
+        (now - _connectStartedNs) < TX_CONNECT_TIMEOUT_NS) {
+      return;
+    }
+    static int timeoutLogged = 0;
+    if (timeoutLogged++ < 15) {
+      os_log_error(ETLinkLog(), "ET connect timeout (450ms) idx=%u -> 次の候補へ",
+                   _attemptIndex);
+    }
+    [self cancelPendingAttempt];
+    _attemptIndex++;
+  }
+
+  ETConnectCandidate candidates[6];
+  uint32_t count = 0;
+
+  candidates[count++] = (ETConnectCandidate){YES, AF_INET, "127.0.0.1"};
+  candidates[count++] = (ETConnectCandidate){NO, AF_INET, "127.0.0.1"};
+  candidates[count++] = (ETConnectCandidate){YES, AF_INET6, "::1"};
+  candidates[count++] = (ETConnectCandidate){NO, AF_INET6, "::1"};
+
+  char lanIP[INET_ADDRSTRLEN];
+  if (ETLinkCopyLocalLANIPv4(lanIP, sizeof(lanIP))) {
+    candidates[count].useNW = YES;
+    candidates[count].family = AF_INET;
+    strlcpy(candidates[count].host, lanIP, sizeof(candidates[count].host));
+    count++;
+
+    candidates[count].useNW = NO;
+    candidates[count].family = AF_INET;
+    strlcpy(candidates[count].host, lanIP, sizeof(candidates[count].host));
+    count++;
+  }
+
+  ETConnectCandidate cand = candidates[_attemptIndex % count];
+  if (cand.useNW) {
+    [self startNWAttemptWithHost:cand.host now:now];
+  } else {
+    [self startBSDAttemptWithFamily:cand.family host:cand.host now:now];
+  }
 }
 
 /// 送れなくなったので、書き込み可能になるまで待つ。
@@ -435,6 +901,47 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
 /// 数えると端数バイトは送信済みなのに読み位置が戻り、同じサンプルの先頭を
 /// 送り直す＝受け側が 1〜3 バイトずれる。だからバイトで数える。
 - (BOOL)flushPending {
+  if (_nwReady && _nwConn != nil) {
+    if (_nwSendInFlight) {
+      atomic_store_explicit(&_kickPending, true, memory_order_release);
+      return NO;
+    }
+    if (_txOff >= _txLen) {
+      return YES;
+    }
+    dispatch_data_t payload = dispatch_data_create(
+        _txBuf + _txOff, _txLen - _txOff, _q, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    _txOff = _txLen;
+    uint32_t chunkSamples = _txSamples;
+    _txSamples = 0;
+    _nwSendInFlight = YES;
+    _sendCalls++;
+    atomic_store_explicit(&_kickPending, true, memory_order_release);
+
+    __weak typeof(self) weak = self;
+    __weak nw_connection_t weakConn = _nwConn;
+    nw_connection_send(
+        _nwConn, payload, NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, true,
+        ^(nw_error_t _Nullable error) {
+          ETLinkSender *s = weak;
+          nw_connection_t c = weakConn;
+          if (!s || !c || s->_nwConn != c)
+            return;
+          s->_nwSendInFlight = NO;
+          if (error != nil) {
+            int errCode = nw_error_get_error_code(error);
+            os_log_error(ETLinkLog(), "ET NW send 失敗 err=%d", errCode);
+            [s dropConnection];
+            return;
+          }
+          if (chunkSamples > 0) {
+            s->_sentFrames += chunkSamples / 2;
+          }
+          [s pump];
+        });
+    return NO;
+  }
+
   while (_txOff < _txLen) {
     _sendCalls++;
     ssize_t sent = send(_fd, _txBuf + _txOff, _txLen - _txOff, 0);
@@ -465,13 +972,11 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   atomic_exchange_explicit(&_kickPending, false, memory_order_acq_rel);
   if (!_running)
     return;
-  if (_fd < 0) {
-    // 繋がっていないあいだはタイマー（200ms）だけがここへ来る。
+  if (![self isConnectedOnQueue]) {
+    // 繋がっていないあいだはタイマーだけがここへ来る。
     [self ensureConnected];
-    if (_fd < 0)
+    if (![self isConnectedOnQueue])
       return;
-    atomic_store_explicit(&_kickPending, false, memory_order_release);
-    atomic_store_explicit(&_live, true, memory_order_release);
   }
   // 繋がったらタイマーを止める。繋がっているあいだに起こし役が抜けたときは
   // ここで 2ms へ移る。変わらなければ比べて戻るだけ。
@@ -547,12 +1052,16 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
 
 @implementation ETLinkReceiver {
   int _listenFd;
+  int _listenFd6;
   int _peerFd;
+  _Atomic bool _listeningAtomic;
+  _Atomic bool _hasPeerAtomic;
   dispatch_queue_t _q;
   // 待ち受けの fd と相手の fd の READ 通知。どちらも _q の上でだけ触る
   // （start が resume する前を除く）。fd を閉じるのは各 source の cancel
   // handler だけで、-1 にするのは dropPeer / stop / abandonListener。
   dispatch_source_t _acceptSrc;
+  dispatch_source_t _acceptSrc6;
   BOOL _acceptPaused;
   // accept が EAGAIN で空振りした回数（受けたら 0 に戻す）と、待ち受けを
   // 捨てたあと作り直すか。どちらも _q の上でだけ触る。わけは acceptPeer。
@@ -597,6 +1106,7 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
 - (instancetype)init {
   if ((self = [super init])) {
     _listenFd = -1;
+    _listenFd6 = -1;
     _peerFd = -1;
     _q =
         dispatch_queue_create("cz.lubos.mypeq.link.recv", DISPATCH_QUEUE_SERIAL);
@@ -622,11 +1132,11 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
 }
 
 - (BOOL)listening {
-  return _listenFd >= 0;
+  return atomic_load_explicit(&_listeningAtomic, memory_order_acquire);
 }
 
 - (BOOL)hasPeer {
-  if (_peerFd >= 0)
+  if (atomic_load_explicit(&_hasPeerAtomic, memory_order_acquire))
     return YES;
   uint64_t last =
       atomic_load_explicit(&_lastDirectPushNs, memory_order_acquire);
@@ -688,24 +1198,53 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
   memset(&a, 0, sizeof(a));
   a.sin_family = AF_INET;
   a.sin_port = htons(ET_LINK_PORT);
-  inet_pton(AF_INET, ET_LINK_HOST, &a.sin_addr);
+  a.sin_addr.s_addr = htonl(INADDR_ANY);
 
   if (bind(fd, (struct sockaddr *)&a, sizeof(a)) != 0) {
     os_log_error(ETLinkLog(), "bind 失敗 errno=%d", errno);
     close(fd);
     return NO;
   }
-  if (listen(fd, 1) != 0) {
+  if (listen(fd, 8) != 0) {
     os_log_error(ETLinkLog(), "listen 失敗 errno=%d", errno);
     close(fd);
     return NO;
   }
   int fl = fcntl(fd, F_GETFL, 0);
-  fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+  if (fl >= 0) {
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+  }
+
+  int fd6 = socket(AF_INET6, SOCK_STREAM, 0);
+  if (fd6 >= 0) {
+    setsockopt(fd6, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one));
+    setsockopt(fd6, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in6 a6;
+    memset(&a6, 0, sizeof(a6));
+    a6.sin6_family = AF_INET6;
+    a6.sin6_port = htons(ET_LINK_PORT);
+    a6.sin6_addr = in6addr_loopback;
+    if (bind(fd6, (struct sockaddr *)&a6, sizeof(a6)) != 0 ||
+        listen(fd6, 8) != 0) {
+      os_log_error(ETLinkLog(), "receiver v6 bind/listen 失敗 errno=%d", errno);
+      close(fd6);
+      fd6 = -1;
+    } else {
+      int fl6 = fcntl(fd6, F_GETFL, 0);
+      if (fl6 >= 0) {
+        fcntl(fd6, F_SETFL, fl6 | O_NONBLOCK);
+      }
+    }
+  }
+
   _listenFd = fd;
+  _listenFd6 = fd6;
+  atomic_store_explicit(&_listeningAtomic, true, memory_order_release);
   _listenBuiltNs = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
   _rxLen = 0;
-  os_log_error(ETLinkLog(), "ET receiver 待ち受け開始 port=%d", ET_LINK_PORT);
+  os_log_error(ETLinkLog(),
+               "ET receiver 待ち受け開始 port=%d v4=0.0.0.0 v6=%d",
+               ET_LINK_PORT, (fd6 >= 0 ? 1 : 0));
 
   _readEvents = 0;
   _recvCalls = 0;
@@ -721,12 +1260,27 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
       dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)lfd, 0, _q);
   __weak typeof(self) weak = self;
   dispatch_source_set_event_handler(_acceptSrc, ^{
-    [weak acceptPeer];
+    [weak acceptPeerFromFd:lfd];
   });
   dispatch_source_set_cancel_handler(_acceptSrc, ^{
     close(lfd);
     [weak listenerClosed];
   });
+
+  if (fd6 >= 0) {
+    int lfd6 = fd6;
+    _acceptSrc6 = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,
+                                         (uintptr_t)lfd6, 0, _q);
+    dispatch_source_set_event_handler(_acceptSrc6, ^{
+      [weak acceptPeerFromFd:lfd6];
+    });
+    dispatch_source_set_cancel_handler(_acceptSrc6, ^{
+      close(lfd6);
+    });
+  } else {
+    _acceptSrc6 = nil;
+  }
+
   _acceptPaused = NO;
   _acceptMisses = 0;
 
@@ -746,6 +1300,8 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
   });
   dispatch_resume(_probeSrc);
   dispatch_resume(_acceptSrc);
+  if (_acceptSrc6)
+    dispatch_resume(_acceptSrc6);
   return YES;
 }
 
@@ -756,6 +1312,8 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
 - (void)stop {
   atomic_store_explicit(&_directSessionActive, false, memory_order_relaxed);
   atomic_store_explicit(&_lastDirectPushNs, 0, memory_order_release);
+  atomic_store_explicit(&_listeningAtomic, false, memory_order_release);
+  atomic_store_explicit(&_hasPeerAtomic, false, memory_order_release);
   dispatch_async(_q, ^{
     // 止まっている待ち受けは cancel handler が呼ばれないので、
     // dropPeer が先に resume してから cancel する。
@@ -765,11 +1323,16 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
       dispatch_source_cancel(self->_probeSrc);
       self->_probeSrc = nil;
     }
+    if (self->_acceptSrc6) {
+      dispatch_source_cancel(self->_acceptSrc6);
+      self->_acceptSrc6 = nil;
+    }
     if (self->_acceptSrc) {
       dispatch_source_cancel(self->_acceptSrc);
       self->_acceptSrc = nil;
     }
     self->_listenFd = -1;
+    self->_listenFd6 = -1;
     self->_rxLen = 0;
   });
 }
@@ -825,10 +1388,13 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
 /// 相手は 1 つだけ。受けたら待ち受けの通知を止め、次の接続は backlog に待たせる
 /// （止めないと、待たされている接続のぶんだけレベルトリガの READ
 /// が鳴り続ける）。 再開は dropPeer。
-- (void)acceptPeer {
-  if (_listenFd < 0 || _peerFd >= 0)
+- (void)acceptPeerFromFd:(int)lfd {
+  if (lfd < 0 || _listenFd < 0 || _peerFd >= 0)
     return;
-  int c = accept(_listenFd, NULL, NULL);
+  struct sockaddr_storage peerAddr;
+  socklen_t peerLen = sizeof(peerAddr);
+  memset(&peerAddr, 0, sizeof(peerAddr));
+  int c = accept(lfd, (struct sockaddr *)&peerAddr, &peerLen);
   // **失敗を黙って捨てると空回りしうる。**周期で回していたときは、失敗しても
   // 次の accept は 20ms 後だった。レベルトリガの READ では、fd が読める
   // ままなら handler がすぐまた呼ばれ、_q が CPU を 1 本使い切る。
@@ -863,13 +1429,32 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
     [self abandonListener:e];
     return;
   }
+  if (!ETIsOwnLocalAddress((const struct sockaddr *)&peerAddr)) {
+    char peerStr[INET6_ADDRSTRLEN];
+    ETFormatSockaddr((const struct sockaddr *)&peerAddr, peerStr,
+                     sizeof(peerStr));
+    static int rejLogged = 0;
+    if (rejLogged++ < 20) {
+      os_log_error(ETLinkLog(), "ET 外部からの接続を拒否 peer=%{public}s",
+                   peerStr);
+    }
+    close(c);
+    return;
+  }
+
   _acceptMisses = 0;
   // 相手が居るあいだは待ち受けを見に行かない（見るのは切れたとき）。
   if (_probeSrc)
     dispatch_source_set_timer(_probeSrc, DISPATCH_TIME_FOREVER, RX_PROBE_NS, 0);
+  int one = 1;
+  setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+  setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
   int fl = fcntl(c, F_GETFL, 0);
-  fcntl(c, F_SETFL, fl | O_NONBLOCK);
+  if (fl >= 0) {
+    fcntl(c, F_SETFL, fl | O_NONBLOCK);
+  }
   _peerFd = c;
+  atomic_store_explicit(&_hasPeerAtomic, true, memory_order_release);
   _rxLen = 0; // 前の相手の書きかけを新しいストリームに混ぜない
   _receivedAtAccept =
       atomic_load_explicit(&_receivedFramesAtomic, memory_order_relaxed);
@@ -878,7 +1463,10 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
   // **浅い側から始め直す。**前の相手で枯れて深くしたぶんを
   // 引き継ぐと、一度の混み合いで遅れが増えたまま固定される。
   [ETLinkReceiver resetLinkState];
-  os_log_error(ETLinkLog(), "ET 接続を受けた");
+
+  char peerStr[INET6_ADDRSTRLEN];
+  ETFormatSockaddr((const struct sockaddr *)&peerAddr, peerStr, sizeof(peerStr));
+  os_log_error(ETLinkLog(), "ET 接続を受けた peer=%{public}s", peerStr);
 
   // 相手の fd の READ は「読めるものがある」または「切れた」の意味。
   // 受けた時点で届いていたぶんも、resume すれば鳴る（レベルトリガ）。
@@ -894,6 +1482,8 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
   dispatch_resume(_peerSrc);
 
   dispatch_suspend(_acceptSrc);
+  if (_acceptSrc6)
+    dispatch_suspend(_acceptSrc6);
   _acceptPaused = YES;
 }
 
@@ -906,8 +1496,11 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
   if (_acceptPaused || !_acceptSrc)
     return;
   dispatch_suspend(_acceptSrc);
+  if (_acceptSrc6)
+    dispatch_suspend(_acceptSrc6);
   _acceptPaused = YES;
   dispatch_source_t src = _acceptSrc;
+  dispatch_source_t src6 = _acceptSrc6;
   __weak typeof(self) weak = self;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)NSEC_PER_SEC), _q, ^{
     ETLinkReceiver *s = weak;
@@ -917,6 +1510,8 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
     // の後は触らない）。
     if (s->_acceptSrc == src && s->_acceptPaused && s->_peerFd < 0) {
       dispatch_resume(src);
+      if (src6 && s->_acceptSrc6 == src6)
+        dispatch_resume(src6);
       s->_acceptPaused = NO;
     }
   });
@@ -935,6 +1530,11 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
   socklen_t l = sizeof(e);
   if (getsockopt(_listenFd, SOL_SOCKET, SO_ERROR, &e, &l) != 0)
     e = errno ? errno : EBADF;
+  if (e == 0 && _listenFd6 >= 0) {
+    socklen_t l6 = sizeof(e);
+    if (getsockopt(_listenFd6, SOL_SOCKET, SO_ERROR, &e, &l6) != 0)
+      e = errno ? errno : EBADF;
+  }
   if (e != 0)
     [self abandonListener:e];
 }
@@ -949,20 +1549,29 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
   if (logged++ < 20) {
     os_log_error(ETLinkLog(), "ET 待ち受けが使えない errno=%d 作り直す", err);
   }
+  atomic_store_explicit(&_listeningAtomic, false, memory_order_release);
   _relisten = YES;
   if (_probeSrc) {
     dispatch_source_cancel(_probeSrc);
     _probeSrc = nil;
   }
-  if (_acceptSrc) {
-    if (_acceptPaused) {
+  if (_acceptPaused) {
+    if (_acceptSrc)
       dispatch_resume(_acceptSrc);
-      _acceptPaused = NO;
-    }
+    if (_acceptSrc6)
+      dispatch_resume(_acceptSrc6);
+    _acceptPaused = NO;
+  }
+  if (_acceptSrc6) {
+    dispatch_source_cancel(_acceptSrc6);
+    _acceptSrc6 = nil;
+  }
+  if (_acceptSrc) {
     dispatch_source_cancel(_acceptSrc);
     _acceptSrc = nil;
   }
   _listenFd = -1;
+  _listenFd6 = -1;
   _acceptMisses = 0;
 }
 
@@ -1061,11 +1670,15 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
     _peerSrc = nil;
   }
   _peerFd = -1;
+  atomic_store_explicit(&_hasPeerAtomic, false, memory_order_release);
   _rxLen = 0;
   // suspend 中の source は cancel handler が呼ばれない。待ち受けの再開は
   // 次の接続を受けるためだけでなく、stop で畳むための resume でもある。
-  if (_acceptPaused && _acceptSrc) {
-    dispatch_resume(_acceptSrc);
+  if (_acceptPaused) {
+    if (_acceptSrc)
+      dispatch_resume(_acceptSrc);
+    if (_acceptSrc6)
+      dispatch_resume(_acceptSrc6);
     _acceptPaused = NO;
   }
   // 相手が切れたのは、iOS が相手と待ち受けを一緒に defunct
