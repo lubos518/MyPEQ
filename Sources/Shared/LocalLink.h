@@ -34,6 +34,10 @@ extern "C" {
 /// into outBuf (must be >= 16 bytes). Returns true if a valid LAN IPv4 was found.
 bool ETLinkCopyLocalLANIPv4(char *outBuf, size_t bufLen);
 
+/// Copies a compact list of all IFF_UP IPv4 interfaces (e.g. "lo0=127.0.0.1,pdp_ip0=...")
+/// into outBuf for diagnostics.
+void ETLinkCopyInterfaceSummary(char *outBuf, size_t bufLen);
+
 #ifdef __cplusplus
 }
 #endif

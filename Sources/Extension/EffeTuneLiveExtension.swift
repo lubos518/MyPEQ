@@ -167,6 +167,14 @@ final class EffeTuneLiveExtension: MediaDeviceExtension, RealtimeSampleHandling 
 
     private func makeLocalDevice() -> MediaOutputDevice? {
         let eps = Self.currentEndpoints()
+        var ifacesBuf = [CChar](repeating: 0, count: 256)
+        ifacesBuf.withUnsafeMutableBufferPointer { buf in
+            if let base = buf.baseAddress {
+                ETLinkCopyInterfaceSummary(base, buf.count)
+            }
+        }
+        let ifacesStr = String(cString: ifacesBuf)
+        log.notice("ifaces=\(ifacesStr, privacy: .public)")
         log.notice("endpoints=\(eps.map { $0.debugDescription }.joined(separator: ","), privacy: .public)")
         if let dev = Self.buildOutputDevice(endpoints: eps) {
             return dev
