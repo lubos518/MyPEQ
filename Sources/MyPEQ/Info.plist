@@ -45,6 +45,10 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>MyPEQ uses a local loopback connection between its MediaDevice extension and audio engine to apply parametric EQ in real time.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_mypeq-link._tcp</string>
+	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>MyPEQ uses playAndRecord audio routing so processed audio plays cleanly to Bluetooth or wired headphones while receiving system audio. It never records or stores microphone audio.</string>
 	<key>UIApplicationSceneManifest</key>

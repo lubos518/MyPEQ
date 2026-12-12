@@ -5,6 +5,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import Network
 import os
 
 private final class PCMRenderContext: @unchecked Sendable {
@@ -145,6 +146,8 @@ public final class PEQAudioEngine: ObservableObject {
 
     private var statusTimer: Timer?
     private var notificationTokens: [NSObjectProtocol] = []
+    private var hasTriggeredLocalNetworkPrompt = false
+    private var localNetworkBrowser: NWBrowser?
 
     private init() {
         self.advertisedServiceName = String(cString: MyPEQReceiverGetServiceName())
@@ -176,6 +179,7 @@ public final class PEQAudioEngine: ObservableObject {
         }
 
         configureAudioSession()
+        triggerLocalNetworkPermissionIfNeeded()
 
         let sessionRate = AVAudioSession.sharedInstance().sampleRate
         sampleRate = sessionRate > 0 ? sessionRate : Self.linkFixedSampleRate
@@ -226,6 +230,36 @@ public final class PEQAudioEngine: ObservableObject {
     }
 
     // MARK: - Private Setup & Graph
+
+    private func triggerLocalNetworkPermissionIfNeeded() {
+        guard !hasTriggeredLocalNetworkPrompt else { return }
+        hasTriggeredLocalNetworkPrompt = true
+
+        let descriptor = NWBrowser.Descriptor.bonjour(type: "_mypeq-link._tcp", domain: nil)
+        let params = NWParameters.tcp
+        params.includePeerToPeer = false
+        let browser = NWBrowser(for: descriptor, using: params)
+        let log = self.logger
+        browser.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                log.notice("LocalNetwork probe browser ready")
+            case .waiting(let error):
+                log.notice("LocalNetwork probe browser waiting: \(String(describing: error), privacy: .public)")
+            case .failed(let error):
+                log.error("LocalNetwork probe browser failed: \(String(describing: error), privacy: .public)")
+            default:
+                break
+            }
+        }
+        localNetworkBrowser = browser
+        browser.start(queue: DispatchQueue.global(qos: .utility))
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            self?.localNetworkBrowser?.cancel()
+            self?.localNetworkBrowser = nil
+        }
+    }
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
