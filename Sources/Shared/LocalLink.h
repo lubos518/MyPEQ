@@ -24,6 +24,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 #define ET_LINK_PORT 47102
 #define ET_LINK_HOST "127.0.0.1"
+#define ET_APP_GROUP_ID "group.cz.lubos.mypeq"
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,7 +35,15 @@ extern "C" {
 /// into outBuf (must be >= 16 bytes). Returns true if a valid LAN IPv4 was found.
 bool ETLinkCopyLocalLANIPv4(char *outBuf, size_t bufLen);
 
-/// Copies a compact list of all IFF_UP IPv4 interfaces (e.g. "lo0=127.0.0.1,pdp_ip0=...")
+/// Copies this device's best active non-loopback self IPv4 address: prefers LAN
+/// (en0 / bridge*), and when no LAN is active falls back to cellular pdp_ip*.
+/// Sets *outIsLAN (if non-NULL) to true for LAN, false for cellular fallback.
+bool ETLinkCopyActiveSelfIPv4(char *outBuf, size_t bufLen, bool * _Nullable outIsLAN);
+
+/// Copies the App Group Unix domain socket path (".../l.s") into outBuf.
+bool ETLinkCopyUnixSocketPath(char *outBuf, size_t bufLen);
+
+/// Copies a compact list of all IFF_UP interfaces (IPv4 + P2P link-local IPv6)
 /// into outBuf for diagnostics.
 void ETLinkCopyInterfaceSummary(char *outBuf, size_t bufLen);
 

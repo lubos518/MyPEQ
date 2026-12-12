@@ -21,6 +21,8 @@
 #import <stdio.h>
 #import <string.h>
 #import <sys/socket.h>
+#import <sys/stat.h>
+#import <sys/un.h>
 #import <time.h>
 #import <unistd.h>
 
@@ -94,6 +96,75 @@ bool ETLinkCopyLocalLANIPv4(char *outBuf, size_t bufLen) {
   return false;
 }
 
+bool ETLinkCopyActiveSelfIPv4(char *outBuf, size_t bufLen, bool *outIsLAN) {
+  if (outIsLAN)
+    *outIsLAN = false;
+  if (!outBuf || bufLen < INET_ADDRSTRLEN)
+    return false;
+  outBuf[0] = '\0';
+
+  if (ETLinkCopyLocalLANIPv4(outBuf, bufLen)) {
+    if (outIsLAN)
+      *outIsLAN = true;
+    return true;
+  }
+
+  struct ifaddrs *ifap = NULL;
+  if (getifaddrs(&ifap) != 0 || !ifap)
+    return false;
+
+  char best[INET_ADDRSTRLEN] = {0};
+  for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+    if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
+      continue;
+    if (!(ifa->ifa_flags & IFF_UP) || (ifa->ifa_flags & IFF_LOOPBACK))
+      continue;
+    if (!ifa->ifa_name)
+      continue;
+    const char *name = ifa->ifa_name;
+    if (strncmp(name, "utun", 4) == 0 || strncmp(name, "ipsec", 5) == 0 ||
+        strncmp(name, "ppp", 3) == 0)
+      continue;
+
+    const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+    uint32_t hostOrder = ntohl(sin->sin_addr.s_addr);
+    if (hostOrder == 0 || (hostOrder >> 24) == 127 ||
+        (hostOrder >> 16) == 0xA9FE || (hostOrder >> 28) >= 0xE)
+      continue;
+
+    if (inet_ntop(AF_INET, &sin->sin_addr, best, sizeof(best)) != NULL) {
+      break;
+    }
+  }
+  freeifaddrs(ifap);
+  if (best[0] != '\0') {
+    strlcpy(outBuf, best, bufLen);
+    return true;
+  }
+  return false;
+}
+
+bool ETLinkCopyUnixSocketPath(char *outBuf, size_t bufLen) {
+  if (!outBuf || bufLen == 0)
+    return false;
+  outBuf[0] = '\0';
+
+  NSURL *groupURL = [[NSFileManager defaultManager]
+      containerURLForSecurityApplicationGroupIdentifier:@ET_APP_GROUP_ID];
+  if (!groupURL)
+    return false;
+  NSURL *sockURL = [groupURL URLByAppendingPathComponent:@"l.s"];
+  const char *fsPath = sockURL.fileSystemRepresentation;
+  struct sockaddr_un dummy;
+  if (!fsPath || fsPath[0] == '\0')
+    return false;
+  size_t len = strlen(fsPath);
+  if (len >= sizeof(dummy.sun_path) || len >= bufLen)
+    return false;
+  strlcpy(outBuf, fsPath, bufLen);
+  return true;
+}
+
 void ETLinkCopyInterfaceSummary(char *outBuf, size_t bufLen) {
   if (!outBuf || bufLen == 0)
     return;
@@ -106,22 +177,40 @@ void ETLinkCopyInterfaceSummary(char *outBuf, size_t bufLen) {
   }
 
   for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
-    if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
+    if (!ifa->ifa_addr || !(ifa->ifa_flags & IFF_UP) || !ifa->ifa_name)
       continue;
-    if (!(ifa->ifa_flags & IFF_UP))
-      continue;
-    const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
-    char ipStr[INET_ADDRSTRLEN] = {0};
-    if (!inet_ntop(AF_INET, &sin->sin_addr, ipStr, sizeof(ipStr)))
-      continue;
-
-    char entry[64];
-    snprintf(entry, sizeof(entry), "%s=%s",
-             ifa->ifa_name ? ifa->ifa_name : "?", ipStr);
-    if (outBuf[0] != '\0') {
-      strlcat(outBuf, ",", bufLen);
+    if (ifa->ifa_addr->sa_family == AF_INET) {
+      const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+      char ipStr[INET_ADDRSTRLEN] = {0};
+      if (!inet_ntop(AF_INET, &sin->sin_addr, ipStr, sizeof(ipStr)))
+        continue;
+      char entry[80];
+      snprintf(entry, sizeof(entry), "%s=%s", ifa->ifa_name, ipStr);
+      if (outBuf[0] != '\0')
+        strlcat(outBuf, ",", bufLen);
+      strlcat(outBuf, entry, bufLen);
+    } else if (ifa->ifa_addr->sa_family == AF_INET6 &&
+               !(ifa->ifa_flags & IFF_LOOPBACK)) {
+      const char *name = ifa->ifa_name;
+      if (strncmp(name, "awdl", 4) != 0 && strncmp(name, "en", 2) != 0 &&
+          strncmp(name, "llw", 3) != 0 && strncmp(name, "bridge", 6) != 0)
+        continue;
+      const struct sockaddr_in6 *sin6 =
+          (const struct sockaddr_in6 *)ifa->ifa_addr;
+      if (!IN6_IS_ADDR_LINKLOCAL(&sin6->sin6_addr))
+        continue;
+      struct in6_addr clean = sin6->sin6_addr;
+      clean.s6_addr[2] = 0;
+      clean.s6_addr[3] = 0;
+      char ip6[INET6_ADDRSTRLEN] = {0};
+      if (!inet_ntop(AF_INET6, &clean, ip6, sizeof(ip6)))
+        continue;
+      char entry[96];
+      snprintf(entry, sizeof(entry), "%s=%s%%%s", name, ip6, name);
+      if (outBuf[0] != '\0')
+        strlcat(outBuf, ",", bufLen);
+      strlcat(outBuf, entry, bufLen);
     }
-    strlcat(outBuf, entry, bufLen);
   }
   freeifaddrs(ifap);
   if (outBuf[0] == '\0') {
@@ -132,6 +221,8 @@ void ETLinkCopyInterfaceSummary(char *outBuf, size_t bufLen) {
 static BOOL ETIsOwnLocalAddress(const struct sockaddr *sa) {
   if (!sa)
     return NO;
+  if (sa->sa_family == AF_UNIX)
+    return YES;
 
   if (sa->sa_family == AF_INET) {
     uint32_t addr = ((const struct sockaddr_in *)sa)->sin_addr.s_addr;
@@ -183,6 +274,12 @@ static BOOL ETIsOwnLocalAddress(const struct sockaddr *sa) {
       return matched;
     }
 
+    struct in6_addr normTarget = *a6;
+    if (IN6_IS_ADDR_LINKLOCAL(&normTarget)) {
+      normTarget.s6_addr[2] = 0;
+      normTarget.s6_addr[3] = 0;
+    }
+
     struct ifaddrs *ifap = NULL;
     if (getifaddrs(&ifap) != 0 || !ifap)
       return NO;
@@ -193,7 +290,12 @@ static BOOL ETIsOwnLocalAddress(const struct sockaddr *sa) {
       if (!(ifa->ifa_flags & IFF_UP))
         continue;
       const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
-      if (memcmp(&sin6->sin6_addr, a6, sizeof(*a6)) == 0) {
+      struct in6_addr normIfa = sin6->sin6_addr;
+      if (IN6_IS_ADDR_LINKLOCAL(&normIfa)) {
+        normIfa.s6_addr[2] = 0;
+        normIfa.s6_addr[3] = 0;
+      }
+      if (memcmp(&normIfa, &normTarget, sizeof(normTarget)) == 0) {
         matched = YES;
         break;
       }
@@ -221,6 +323,8 @@ static void ETFormatSockaddr(const struct sockaddr *sa, char *buf, size_t len) {
     const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)sa;
     if (!inet_ntop(AF_INET6, &sin6->sin6_addr, buf, (socklen_t)len))
       strlcpy(buf, "v6?", len);
+  } else if (sa->sa_family == AF_UNIX) {
+    strlcpy(buf, "unix:appgroup", len);
   } else {
     strlcpy(buf, "other", len);
   }
@@ -287,16 +391,16 @@ static void ETFormatSockaddr(const struct sockaddr *sa, char *buf, size_t len) {
 // 作れなかったとき、起こし役の wait が失敗したときも同じ形に落ちる）。
 // 2ms の粒が受け手の谷の下限を決めていた経緯
 // （ET_LINK_TARGET_FRAMES = 1024 は実機で詰めた値）は変えていない。
-#define TX_WAIT_NS (150ull * NSEC_PER_MSEC)
-#define TX_WAIT_LEEWAY_NS (30ull * NSEC_PER_MSEC)
-#define TX_CONNECT_TIMEOUT_NS (450ull * NSEC_PER_MSEC)
+#define TX_WAIT_NS (80ull * NSEC_PER_MSEC)
+#define TX_WAIT_LEEWAY_NS (20ull * NSEC_PER_MSEC)
+#define TX_CONNECT_TIMEOUT_NS (250ull * NSEC_PER_MSEC)
 // 768 stereo frames = 6156 B datagram (well under net.inet.udp.maxdgram = 9216).
 #define ET_LINK_UDP_MAX_SAMPLES 1536u
 // 起こし役が使えないときだけ使う、繋がっている側の周期（前の 2ms・leeway 0）。
 #define TX_LIVE_NS (2ull * NSEC_PER_MSEC)
 // 送り手のタイマーに入れてある周期。
 typedef enum {
-  ETLinkTimerWait, // 繋がっていない: 150ms で非ブロッキング接続の進行と再試行を見る
+  ETLinkTimerWait, // 繋がっていない: 80ms で非ブロッキング接続の進行と再試行を見る
   ETLinkTimerOff,  // 繋がっている: 止める（起こすのは音を積んだときと WRITE）
   ETLinkTimerLive, // 繋がっているが起こし役が居ない: 前の 2ms
 } ETLinkTimerMode;
@@ -304,7 +408,9 @@ typedef enum {
 typedef struct {
   BOOL useNW;
   int family;
-  char host[INET6_ADDRSTRLEN];
+  uint16_t port;
+  BOOL includeP2P;
+  char host[INET6_ADDRSTRLEN + IFNAMSIZ + 2];
 } ETConnectCandidate;
 
 @implementation ETLinkSender {
@@ -359,6 +465,7 @@ typedef struct {
   BOOL _udpLoggedOK;
   BOOL _udpLoggedErr;
   uint8_t *_udpTxBuf;
+  BOOL _unixDenied;
 }
 
 // 音のスレッドの入口（ETLinkSenderPushInterleaved）が引く。
@@ -479,6 +586,7 @@ static void *ETLinkKickThread(void *arg) {
   _pumpCount = 0;
   _sendCalls = 0;
   _attemptIndex = 0;
+  _unixDenied = NO;
   _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _q);
   // **まだ繋がっていないので遅い側から始める。**
   // DISPATCH_TIME_NOW から始めるので、**最初の 1 回は必ずすぐ撃つ**。
@@ -723,7 +831,9 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   }
 }
 
-- (void)promoteConnectedSocket:(int)fd host:(const char *)hostStr {
+- (void)promoteConnectedSocket:(int)fd
+                          host:(const char *)hostStr
+                          port:(uint16_t)port {
   if (!_running || [self isConnectedOnQueue]) {
     close(fd);
     return;
@@ -750,20 +860,77 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   _txSamples = 0;
   atomic_store_explicit(&_kickPending, false, memory_order_release);
   atomic_store_explicit(&_live, true, memory_order_release);
-  os_log_error(ETLinkLog(), "ET connect OK (BSD) host=%{public}s port=%d",
-               hostStr ? hostStr : "?", ET_LINK_PORT);
+  os_log_error(ETLinkLog(), "ET connect OK (BSD) host=%{public}s port=%u",
+               hostStr ? hostStr : "?", (unsigned)port);
   [self retimePump];
   [self pump];
 }
 
-- (void)startNWAttemptWithHost:(const char *)hostStr now:(uint64_t)now {
+- (BOOL)tryUnixConnectImmediate {
+  if (_unixDenied || !_running || [self isConnectedOnQueue])
+    return NO;
+
+  char unixPath[256] = {0};
+  if (!ETLinkCopyUnixSocketPath(unixPath, sizeof(unixPath))) {
+    _unixDenied = YES;
+    os_log_error(ETLinkLog(), "ET UNIX path unavailable");
+    return NO;
+  }
+
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) {
+    int e = errno;
+    os_log_error(ETLinkLog(), "ET UNIX socket failed errno=%d", e);
+    if (e == EPERM || e == EACCES)
+      _unixDenied = YES;
+    return NO;
+  }
+
+  int one = 1;
+  setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+  int sndbuf = 262144;
+  setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+  int fl = fcntl(fd, F_GETFL, 0);
+  if (fl >= 0) {
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+  }
+
+  struct sockaddr_un sun;
+  memset(&sun, 0, sizeof(sun));
+  sun.sun_family = AF_UNIX;
+  strlcpy(sun.sun_path, unixPath, sizeof(sun.sun_path));
+  sun.sun_len = (uint8_t)sizeof(sun);
+
+  if (connect(fd, (struct sockaddr *)&sun, (socklen_t)sizeof(sun)) == 0) {
+    [self cancelPendingAttempt];
+    [self promoteConnectedSocket:fd host:"unix:appgroup" port:0];
+    return YES;
+  }
+
+  int e = errno;
+  close(fd);
+  static int unixErrLogged = 0;
+  if (unixErrLogged++ < 5) {
+    os_log_error(ETLinkLog(), "ET UNIX connect failed errno=%d", e);
+  }
+  if (e == EPERM || e == EACCES) {
+    _unixDenied = YES;
+  }
+  return NO;
+}
+
+- (void)startNWAttemptWithCandidate:(const ETConnectCandidate *)cand
+                                now:(uint64_t)now {
   char portStr[16];
-  snprintf(portStr, sizeof(portStr), "%d", ET_LINK_PORT);
-  nw_endpoint_t ep = nw_endpoint_create_host(hostStr, portStr);
+  snprintf(portStr, sizeof(portStr), "%u", (unsigned)cand->port);
+  nw_endpoint_t ep = nw_endpoint_create_host(cand->host, portStr);
   nw_parameters_t params = nw_parameters_create_secure_tcp(
       NW_PARAMETERS_DISABLE_PROTOCOL, ^(nw_protocol_options_t tcp_opts) {
         nw_tcp_options_set_no_delay(tcp_opts, true);
       });
+  if (cand->includeP2P) {
+    nw_parameters_set_include_peer_to_peer(params, true);
+  }
   nw_connection_t conn = nw_connection_create(ep, params);
   if (!conn) {
     _attemptIndex++;
@@ -772,7 +939,8 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
 
   _connectingNW = conn;
   _connectStartedNs = now;
-  NSString *hostObj = [NSString stringWithUTF8String:hostStr];
+  uint16_t candPort = cand->port;
+  NSString *hostObj = [NSString stringWithUTF8String:cand->host];
   nw_connection_set_queue(conn, _q);
 
   __weak typeof(self) weak = self;
@@ -805,15 +973,15 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
             atomic_store_explicit(&s->_kickPending, false, memory_order_release);
             atomic_store_explicit(&s->_live, true, memory_order_release);
             os_log_error(ETLinkLog(),
-                         "ET connect OK (NW) host=%{public}@ port=%d",
-                         hostObj, ET_LINK_PORT);
+                         "ET connect OK (NW) host=%{public}@ port=%u",
+                         hostObj, (unsigned)candPort);
             [s retimePump];
             [s pump];
             break;
           }
           case nw_connection_state_waiting: {
             static int waitingLogged = 0;
-            if (waitingLogged++ < 15) {
+            if (waitingLogged++ < 20) {
               nw_path_t path = nw_connection_copy_current_path(c);
               nw_path_status_t st =
                   path ? nw_path_get_status(path) : nw_path_status_invalid;
@@ -821,17 +989,18 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
                   path ? nw_path_get_unsatisfied_reason(path)
                        : nw_path_unsatisfied_reason_not_available;
               os_log_error(ETLinkLog(),
-                           "ET connect waiting (NW) host=%{public}@ err=%d path=%d reason=%d",
-                           hostObj, errCode, (int)st, (int)reason);
+                           "ET connect waiting (NW) host=%{public}@ port=%u err=%d path=%d reason=%d",
+                           hostObj, (unsigned)candPort, errCode, (int)st,
+                           (int)reason);
             }
             break;
           }
           case nw_connection_state_failed: {
             static int failedLogged = 0;
-            if (failedLogged++ < 15) {
+            if (failedLogged++ < 20) {
               os_log_error(ETLinkLog(),
-                           "ET connect failed (NW) host=%{public}@ err=%d",
-                           hostObj, errCode);
+                           "ET connect failed (NW) host=%{public}@ port=%u err=%d",
+                           hostObj, (unsigned)candPort, errCode);
             }
             s->_connectingNW = nil;
             s->_connectStartedNs = 0;
@@ -851,8 +1020,9 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
         } else if (c == s->_nwConn) {
           if (state == nw_connection_state_failed ||
               state == nw_connection_state_cancelled) {
-            os_log_error(ETLinkLog(), "ET NW disconnected host=%{public}@ err=%d",
-                         hostObj, errCode);
+            os_log_error(ETLinkLog(),
+                         "ET NW disconnected host=%{public}@ port=%u err=%d",
+                         hostObj, (unsigned)candPort, errCode);
             [s dropConnection];
           }
         }
@@ -861,22 +1031,21 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   nw_connection_start(conn);
 }
 
-- (void)startBSDAttemptWithFamily:(int)family
-                             host:(const char *)hostStr
-                              now:(uint64_t)now {
+- (void)startBSDAttemptWithCandidate:(const ETConnectCandidate *)cand
+                                 now:(uint64_t)now {
+  const char *hostStr = cand->host;
+  uint16_t candPort = cand->port;
+  int family = cand->family;
   int fd = socket(family, SOCK_STREAM, 0);
   if (fd < 0) {
     static int sockLogged = 0;
     if (sockLogged++ < 10)
-      os_log_error(ETLinkLog(), "ET socket 失敗 errno=%d", errno);
+      os_log_error(ETLinkLog(), "ET socket failed errno=%d", errno);
     _attemptIndex++;
     return;
   }
   int one = 1;
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-  // 本体が落ちた（スワイプで閉じた・jetsam）直後の send は EPIPE になる。
-  // これが無いと SIGPIPE で拡張ごと死ぬ。EPIPE は下の flushPending が
-  // ふつうの送信失敗として受け、再接続の待ちへ戻る。
   setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 
   int fl = fcntl(fd, F_GETFL, 0);
@@ -890,7 +1059,7 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   if (family == AF_INET) {
     struct sockaddr_in *a4 = (struct sockaddr_in *)&ss;
     a4->sin_family = AF_INET;
-    a4->sin_port = htons(ET_LINK_PORT);
+    a4->sin_port = htons(candPort);
     if (inet_pton(AF_INET, hostStr, &a4->sin_addr) != 1) {
       close(fd);
       _attemptIndex++;
@@ -900,8 +1069,15 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   } else {
     struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&ss;
     a6->sin6_family = AF_INET6;
-    a6->sin6_port = htons(ET_LINK_PORT);
-    if (inet_pton(AF_INET6, hostStr, &a6->sin6_addr) != 1) {
+    a6->sin6_port = htons(candPort);
+    char clean6[INET6_ADDRSTRLEN + IFNAMSIZ + 2] = {0};
+    strlcpy(clean6, hostStr, sizeof(clean6));
+    char *pct = strchr(clean6, '%');
+    if (pct) {
+      *pct = '\0';
+      a6->sin6_scope_id = if_nametoindex(pct + 1);
+    }
+    if (inet_pton(AF_INET6, clean6, &a6->sin6_addr) != 1) {
       close(fd);
       _attemptIndex++;
       return;
@@ -910,17 +1086,17 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   }
 
   if (connect(fd, (struct sockaddr *)&ss, saLen) == 0) {
-    [self promoteConnectedSocket:fd host:hostStr];
+    [self promoteConnectedSocket:fd host:hostStr port:candPort];
     return;
   }
 
   int err = errno;
   if (err != EINPROGRESS) {
     static int immediateLogged = 0;
-    if (immediateLogged++ < 15) {
+    if (immediateLogged++ < 20) {
       os_log_error(ETLinkLog(),
-                   "ET connect failed immediate (BSD) host=%{public}s errno=%d",
-                   hostStr, err);
+                   "ET connect failed immediate (BSD) host=%{public}s port=%u errno=%d",
+                   hostStr, (unsigned)candPort, err);
     }
     close(fd);
     _attemptIndex++;
@@ -955,10 +1131,10 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
       promoteOnCancel = YES;
     } else {
       static int bsdErrLogged = 0;
-      if (bsdErrLogged++ < 15) {
+      if (bsdErrLogged++ < 20) {
         os_log_error(ETLinkLog(),
-                     "ET connect failed (BSD) host=%{public}@ errno=%d",
-                     hostObj, soErr);
+                     "ET connect failed (BSD) host=%{public}@ port=%u errno=%d",
+                     hostObj, (unsigned)candPort, soErr);
       }
       s->_attemptIndex++;
     }
@@ -967,7 +1143,7 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   dispatch_source_set_cancel_handler(src, ^{
     ETLinkSender *s = weak;
     if (promoteOnCancel && s && s->_running && ![s isConnectedOnQueue]) {
-      [s promoteConnectedSocket:fd host:hostObj.UTF8String];
+      [s promoteConnectedSocket:fd host:hostObj.UTF8String port:candPort];
     } else {
       close(fd);
     }
@@ -975,9 +1151,29 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   dispatch_resume(src);
 }
 
+static void ETAppendCandidate(ETConnectCandidate *arr, uint32_t *count,
+                              uint32_t maxCount, BOOL useNW, int family,
+                              uint16_t port, BOOL includeP2P,
+                              const char *host) {
+  if (!arr || !count || !host || host[0] == '\0' || *count >= maxCount)
+    return;
+  ETConnectCandidate *c = &arr[*count];
+  c->useNW = useNW;
+  c->family = family;
+  c->port = port;
+  c->includeP2P = includeP2P;
+  strlcpy(c->host, host, sizeof(c->host));
+  (*count)++;
+}
+
 - (void)ensureConnected {
   if ([self isConnectedOnQueue])
     return;
+
+  if (!_unixDenied && _connectingNW == nil && _connectingSrc == nil) {
+    if ([self tryUnixConnectImmediate])
+      return;
+  }
 
   uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
   if (_connectingNW != nil || _connectingSrc != nil) {
@@ -986,46 +1182,64 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
       return;
     }
     static int timeoutLogged = 0;
-    if (timeoutLogged++ < 15) {
-      os_log_error(ETLinkLog(), "ET connect timeout (450ms) idx=%u -> next candidate",
+    if (timeoutLogged++ < 20) {
+      os_log_error(ETLinkLog(),
+                   "ET connect timeout (250ms) idx=%u -> next candidate",
                    _attemptIndex);
     }
     [self cancelPendingAttempt];
     _attemptIndex++;
+
+    if (!_unixDenied && [self tryUnixConnectImmediate])
+      return;
   }
 
   if (_attemptIndex >= 1 && ![self isConnectedOnQueue]) {
     [self ensureUdpActiveOnQueue];
   }
 
-  ETConnectCandidate candidates[6];
+  ETConnectCandidate candidates[10];
   uint32_t count = 0;
 
-  char lanIP[INET_ADDRSTRLEN];
-  bool hasLan = ETLinkCopyLocalLANIPv4(lanIP, sizeof(lanIP));
+  char selfIP4[INET_ADDRSTRLEN] = {0};
+  bool selfIsLan = false;
+  bool hasSelf4 = ETLinkCopyActiveSelfIPv4(selfIP4, sizeof(selfIP4), &selfIsLan);
 
-  candidates[count++] = (ETConnectCandidate){YES, AF_INET, "127.0.0.1"};
-  if (hasLan) {
-    candidates[count].useNW = YES;
-    candidates[count].family = AF_INET;
-    strlcpy(candidates[count].host, lanIP, sizeof(candidates[count].host));
-    count++;
-  }
-  candidates[count++] = (ETConnectCandidate){NO, AF_INET, "127.0.0.1"};
-  if (hasLan) {
-    candidates[count].useNW = NO;
-    candidates[count].family = AF_INET;
-    strlcpy(candidates[count].host, lanIP, sizeof(candidates[count].host));
-    count++;
-  }
-  candidates[count++] = (ETConnectCandidate){YES, AF_INET6, "::1"};
-  candidates[count++] = (ETConnectCandidate){NO, AF_INET6, "::1"};
+  // 127.0.0.1:47102 (ET_LINK_PORT) is always the primary endpoint advertised in
+  // MediaOutputDevice(requiredNetworkEndpoints:) and works across Cellular, Wi-Fi,
+  // Airplane Mode, and Hotspot once MyPEQ runs without LAN-only NECP restrictions.
+  ETAppendCandidate(candidates, &count, 10, YES, AF_INET, ET_LINK_PORT, NO,
+                    "127.0.0.1");
+  ETAppendCandidate(candidates, &count, 10, NO, AF_INET, ET_LINK_PORT, NO,
+                    "127.0.0.1");
 
-  ETConnectCandidate cand = candidates[_attemptIndex % count];
-  if (cand.useNW) {
-    [self startNWAttemptWithHost:cand.host now:now];
+  if (hasSelf4 && selfIsLan) {
+    ETAppendCandidate(candidates, &count, 10, YES, AF_INET, ET_LINK_PORT, YES,
+                      selfIP4);
+    ETAppendCandidate(candidates, &count, 10, NO, AF_INET, ET_LINK_PORT, NO,
+                      selfIP4);
+  }
+
+  ETAppendCandidate(candidates, &count, 10, YES, AF_INET6, ET_LINK_PORT, NO,
+                    "::1");
+  ETAppendCandidate(candidates, &count, 10, NO, AF_INET6, ET_LINK_PORT, NO,
+                    "::1");
+
+  if (hasSelf4 && !selfIsLan) {
+    ETAppendCandidate(candidates, &count, 10, YES, AF_INET, ET_LINK_PORT, NO,
+                      selfIP4);
+    ETAppendCandidate(candidates, &count, 10, NO, AF_INET, ET_LINK_PORT, NO,
+                      selfIP4);
+  }
+
+  if (count == 0)
+    return;
+
+  const ETConnectCandidate *cand = &candidates[_attemptIndex % count];
+  if (cand->useNW) {
+    [self startNWAttemptWithCandidate:cand now:now];
   } else {
-    [self startBSDAttemptWithFamily:cand.family host:cand.host now:now];
+    [self startBSDAttemptWithCandidate:cand now:now];
   }
 }
 
@@ -1215,8 +1429,10 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   int _listenFd;
   int _listenFd6;
   int _listenFdLan;
+  int _listenFdUnix;
   int _udpFd;
   char _listenLanIP[INET_ADDRSTRLEN];
+  char _unixSockPath[256];
   int _peerFd;
   _Atomic bool _listeningAtomic;
   _Atomic bool _hasPeerAtomic;
@@ -1227,6 +1443,7 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
   dispatch_source_t _acceptSrc;
   dispatch_source_t _acceptSrc6;
   dispatch_source_t _acceptSrcLan;
+  dispatch_source_t _acceptSrcUnix;
   dispatch_source_t _udpSrc;
   BOOL _acceptPaused;
   // accept が EAGAIN で空振りした回数（受けたら 0 に戻す）と、待ち受けを
@@ -1276,8 +1493,10 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames,
     _listenFd = -1;
     _listenFd6 = -1;
     _listenFdLan = -1;
+    _listenFdUnix = -1;
     _udpFd = -1;
     _listenLanIP[0] = '\0';
+    _unixSockPath[0] = '\0';
     _peerFd = -1;
     _q =
         dispatch_queue_create("cz.lubos.mypeq.link.recv", DISPATCH_QUEUE_SERIAL);
@@ -1367,6 +1586,8 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
     dispatch_suspend(_acceptSrc6);
   if (_acceptSrcLan)
     dispatch_suspend(_acceptSrcLan);
+  if (_acceptSrcUnix)
+    dispatch_suspend(_acceptSrcUnix);
   _acceptPaused = YES;
 }
 
@@ -1379,6 +1600,8 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
     dispatch_resume(_acceptSrc6);
   if (_acceptSrcLan)
     dispatch_resume(_acceptSrcLan);
+  if (_acceptSrcUnix)
+    dispatch_resume(_acceptSrcUnix);
   _acceptPaused = NO;
 }
 
@@ -1387,7 +1610,7 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
     return;
 
   char curLan[INET_ADDRSTRLEN] = {0};
-  bool hasLan = ETLinkCopyLocalLANIPv4(curLan, sizeof(curLan));
+  bool hasLan = ETLinkCopyActiveSelfIPv4(curLan, sizeof(curLan), NULL);
   if (hasLan && _listenFdLan >= 0 && strcmp(curLan, _listenLanIP) == 0)
     return;
   if (!hasLan && _listenFdLan < 0)
@@ -1527,18 +1750,53 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
     }
   }
 
+  int fdUnix = -1;
+  char unixPath[256] = {0};
+  if (ETLinkCopyUnixSocketPath(unixPath, sizeof(unixPath))) {
+    unlink(unixPath);
+    fdUnix = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fdUnix >= 0) {
+      struct sockaddr_un sun;
+      memset(&sun, 0, sizeof(sun));
+      sun.sun_family = AF_UNIX;
+      strlcpy(sun.sun_path, unixPath, sizeof(sun.sun_path));
+      sun.sun_len = (uint8_t)sizeof(sun);
+      if (bind(fdUnix, (struct sockaddr *)&sun, (socklen_t)sizeof(sun)) != 0 ||
+          listen(fdUnix, 8) != 0) {
+        os_log_error(ETLinkLog(), "ET receiver UNIX bind/listen failed errno=%d",
+                     errno);
+        close(fdUnix);
+        unlink(unixPath);
+        fdUnix = -1;
+      } else {
+        chmod(unixPath, 0660);
+        int flUnix = fcntl(fdUnix, F_GETFL, 0);
+        if (flUnix >= 0) {
+          fcntl(fdUnix, F_SETFL, flUnix | O_NONBLOCK);
+        }
+      }
+    }
+  }
+
   _listenFd = fd;
   _listenFd6 = fd6;
   _listenFdLan = -1;
+  _listenFdUnix = fdUnix;
   _udpFd = ufd;
   _listenLanIP[0] = '\0';
+  if (fdUnix >= 0) {
+    strlcpy(_unixSockPath, unixPath, sizeof(_unixSockPath));
+  } else {
+    _unixSockPath[0] = '\0';
+  }
   atomic_store_explicit(&_lastUdpRxNs, 0, memory_order_release);
   atomic_store_explicit(&_listeningAtomic, true, memory_order_release);
   _listenBuiltNs = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
   _rxLen = 0;
   os_log_error(ETLinkLog(),
-               "ET receiver listening port=%d lo4=127.0.0.1 lo6=%d udp=%d",
-               ET_LINK_PORT, (fd6 >= 0 ? 1 : 0), (ufd >= 0 ? 1 : 0));
+               "ET receiver listening port=%d lo4=127.0.0.1 lo6=%d udp=%d unix=%d",
+               ET_LINK_PORT, (fd6 >= 0 ? 1 : 0), (ufd >= 0 ? 1 : 0),
+               (fdUnix >= 0 ? 1 : 0));
 
   _readEvents = 0;
   _recvCalls = 0;
@@ -1589,6 +1847,24 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
     _udpSrc = nil;
   }
 
+  if (fdUnix >= 0) {
+    int lfdUnix = fdUnix;
+    NSString *unixPathObj = [NSString stringWithUTF8String:unixPath];
+    _acceptSrcUnix = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,
+                                            (uintptr_t)lfdUnix, 0, _q);
+    dispatch_source_set_event_handler(_acceptSrcUnix, ^{
+      [weak acceptPeerFromFd:lfdUnix];
+    });
+    dispatch_source_set_cancel_handler(_acceptSrcUnix, ^{
+      close(lfdUnix);
+      if (unixPathObj.length > 0) {
+        unlink(unixPathObj.fileSystemRepresentation);
+      }
+    });
+  } else {
+    _acceptSrcUnix = nil;
+  }
+
   _acceptSrcLan = nil;
   _acceptPaused = NO;
   _acceptMisses = 0;
@@ -1611,6 +1887,8 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
   dispatch_resume(_acceptSrc);
   if (_acceptSrc6)
     dispatch_resume(_acceptSrc6);
+  if (_acceptSrcUnix)
+    dispatch_resume(_acceptSrcUnix);
   if (_udpSrc)
     dispatch_resume(_udpSrc);
   dispatch_async(_q, ^{
@@ -1643,6 +1921,10 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
       dispatch_source_cancel(self->_udpSrc);
       self->_udpSrc = nil;
     }
+    if (self->_acceptSrcUnix) {
+      dispatch_source_cancel(self->_acceptSrcUnix);
+      self->_acceptSrcUnix = nil;
+    }
     if (self->_acceptSrcLan) {
       dispatch_source_cancel(self->_acceptSrcLan);
       self->_acceptSrcLan = nil;
@@ -1658,8 +1940,10 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
     self->_listenFd = -1;
     self->_listenFd6 = -1;
     self->_listenFdLan = -1;
+    self->_listenFdUnix = -1;
     self->_udpFd = -1;
     self->_listenLanIP[0] = '\0';
+    self->_unixSockPath[0] = '\0';
     self->_rxLen = 0;
   });
 }
@@ -1756,7 +2040,11 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
     [self abandonListener:e];
     return;
   }
-  if (!ETIsOwnLocalAddress((const struct sockaddr *)&peerAddr)) {
+  BOOL fromUnix = (lfd == _listenFdUnix);
+  if (fromUnix) {
+    peerAddr.ss_family = AF_UNIX;
+  }
+  if (!fromUnix && !ETIsOwnLocalAddress((const struct sockaddr *)&peerAddr)) {
     char peerStr[INET6_ADDRSTRLEN];
     ETFormatSockaddr((const struct sockaddr *)&peerAddr, peerStr,
                      sizeof(peerStr));
@@ -1775,7 +2063,9 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
     dispatch_source_set_timer(_probeSrc, DISPATCH_TIME_FOREVER, RX_PROBE_NS, 0);
   int one = 1;
   setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-  setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  if (!fromUnix) {
+    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  }
   int fl = fcntl(c, F_GETFL, 0);
   if (fl >= 0) {
     fcntl(c, F_SETFL, fl | O_NONBLOCK);
@@ -1902,6 +2192,10 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
     dispatch_source_cancel(_udpSrc);
     _udpSrc = nil;
   }
+  if (_acceptSrcUnix) {
+    dispatch_source_cancel(_acceptSrcUnix);
+    _acceptSrcUnix = nil;
+  }
   if (_acceptSrcLan) {
     dispatch_source_cancel(_acceptSrcLan);
     _acceptSrcLan = nil;
@@ -1917,8 +2211,10 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
   _listenFd = -1;
   _listenFd6 = -1;
   _listenFdLan = -1;
+  _listenFdUnix = -1;
   _udpFd = -1;
   _listenLanIP[0] = '\0';
+  _unixSockPath[0] = '\0';
   _acceptMisses = 0;
 }
 

@@ -136,14 +136,14 @@ final class EffeTuneLiveExtension: MediaDeviceExtension, RealtimeSampleHandling 
             .hostPort(host: .ipv4(.loopback), port: port),
             .hostPort(host: .ipv6(.loopback), port: port)
         ]
-        var lanBuf = [CChar](repeating: 0, count: 64)
-        let hasLAN = lanBuf.withUnsafeMutableBufferPointer { buf -> Bool in
+        var selfBuf = [CChar](repeating: 0, count: 64)
+        let hasSelf = selfBuf.withUnsafeMutableBufferPointer { buf -> Bool in
             guard let base = buf.baseAddress else { return false }
-            return ETLinkCopyLocalLANIPv4(base, buf.count)
+            return ETLinkCopyActiveSelfIPv4(base, buf.count, nil)
         }
-        if hasLAN {
-            let lanStr = String(cString: lanBuf)
-            if let v4 = IPv4Address(lanStr) {
+        if hasSelf {
+            let selfStr = String(cString: selfBuf)
+            if let v4 = IPv4Address(selfStr) {
                 endpoints.append(.hostPort(host: .ipv4(v4), port: port))
             }
         }
@@ -178,6 +178,13 @@ final class EffeTuneLiveExtension: MediaDeviceExtension, RealtimeSampleHandling 
         log.notice("endpoints=\(eps.map { $0.debugDescription }.joined(separator: ","), privacy: .public)")
         if let dev = Self.buildOutputDevice(endpoints: eps) {
             return dev
+        }
+        if eps.count > 2 {
+            let loopbackPair = Array(eps.prefix(2))
+            log.notice("self-IP MediaOutputDevice init returned nil; falling back to loopback pair")
+            if let dev = Self.buildOutputDevice(endpoints: loopbackPair) {
+                return dev
+            }
         }
         log.notice("multi-endpoint MediaOutputDevice init returned nil; falling back to 127.0.0.1")
         return Self.buildOutputDevice(endpoints: [Self.linkEndpoint])

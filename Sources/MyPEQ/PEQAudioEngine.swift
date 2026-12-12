@@ -190,6 +190,7 @@ public final class PEQAudioEngine: ObservableObject {
         startStatusTimer()
         refreshRouteState()
         refreshStatusSnapshot()
+        logger.notice("PEQAudioEngine started: engine=\(self.isEngineRunning) listening=\(self.isReceiverListening) route=\(self.outputRouteName, privacy: .public) sr=\(Int(self.sampleRate))")
     }
 
     public func stop(keepListening: Bool = false) {
@@ -546,9 +547,13 @@ public final class PEQAudioEngine: ObservableObject {
         ]
 
         let headphones = outputs.contains { headphonePorts.contains($0.portType) }
+        let routeChanged = (outputRouteName != primary.portName) || (isLoopbackDetected != loopback)
         outputRouteName = primary.portName
         isHeadphoneConnected = headphones
         isLoopbackDetected = loopback
+        if routeChanged {
+            logger.notice("PEQAudioEngine route=\(primary.portName, privacy: .public) headphones=\(headphones) loopback=\(loopback)")
+        }
 
         if !loopback {
             ProfileStore.shared.handleOutputRouteChanged(
@@ -610,6 +615,7 @@ public final class PEQAudioEngine: ObservableObject {
         let streaming = (MyPEQReceiverIsStreaming() || frames > 0 || advancing) && !isLoopbackDetected
         if isStreamingAudio != streaming {
             isStreamingAudio = streaming
+            logger.notice("PEQAudioEngine streaming=\(streaming) recvFrames=\(totalRecv) bufFrames=\(frames) route=\(self.outputRouteName, privacy: .public)")
         }
     }
 }
