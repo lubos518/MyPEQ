@@ -35,7 +35,7 @@ public struct LiquidGlassBackground: View {
     }
 }
 
-public struct NativeGlassShapeModifier<S: Shape>: ViewModifier {
+public struct NativeGlassShapeModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private let shape: S

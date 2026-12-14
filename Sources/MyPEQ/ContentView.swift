@@ -60,8 +60,8 @@ public struct ContentView: View {
     }
 
     private var displayedGraphProfile: EQProfile {
-        if !profileStore.activeProfileIDs.isEmpty {
-            return profileStore.combinedActiveProfile
+        if let combined = profileStore.combinedActiveProfile {
+            return combined
         }
         if let editingProfile {
             return editingProfile
@@ -69,9 +69,115 @@ public struct ContentView: View {
         return EQProfile(name: "Flat", preampDB: 0, bands: [])
     }
 
+    private var isRenameAlertPresented: Binding<Bool> {
+        Binding(
+            get: { renamingProfile != nil },
+            set: { if !$0 { renamingProfile = nil } }
+        )
+    }
+
+    private var isKeywordAlertPresented: Binding<Bool> {
+        Binding(
+            get: { keywordEditingProfile != nil },
+            set: { if !$0 { keywordEditingProfile = nil } }
+        )
+    }
+
+    private var isDeleteAlertPresented: Binding<Bool> {
+        Binding(
+            get: { deletingProfile != nil },
+            set: { if !$0 { deletingProfile = nil } }
+        )
+    }
+
+    private var isErrorAlertPresented: Binding<Bool> {
+        Binding(
+            get: { errorAlertMessage != nil },
+            set: {
+                if !$0 {
+                    dismissErrorAlert()
+                }
+            }
+        )
+    }
+
     public init() {}
 
     public var body: some View {
+        mainStage
+            .preferredColorScheme(.dark)
+            .tint(CrimsonTheme.crimson)
+            .onAppear {
+                syncSelectedBand()
+            }
+            .onChange(of: editingProfile?.id) { _, _ in
+                syncSelectedBand()
+            }
+            .onChange(of: editingProfile?.bands.count) { _, _ in
+                syncSelectedBand()
+            }
+            .onChange(of: profileStore.lastErrorMessage) { _, message in
+                if let message {
+                    errorAlertMessage = message
+                }
+            }
+            .onChange(of: audioEngine.lastErrorMessage) { _, message in
+                if let message {
+                    errorAlertMessage = message
+                }
+            }
+            .fileImporter(
+                isPresented: $isFileImporterPresented,
+                allowedContentTypes: importContentTypes,
+                allowsMultipleSelection: false
+            ) { result in
+                handleFileImport(result)
+            }
+            .modifier(ProfileAlertsModifier(
+                profileStore: profileStore,
+                isNewCustomAlertPresented: $isNewCustomAlertPresented,
+                newCustomNameDraft: $newCustomNameDraft,
+                isRenameAlertPresented: isRenameAlertPresented,
+                renamingProfile: $renamingProfile,
+                renameDraft: $renameDraft,
+                isKeywordAlertPresented: isKeywordAlertPresented,
+                keywordEditingProfile: $keywordEditingProfile,
+                keywordDraft: $keywordDraft,
+                isDeleteAlertPresented: isDeleteAlertPresented,
+                deletingProfile: $deletingProfile
+            ))
+            .alert("Notice", isPresented: isErrorAlertPresented) {
+                Button("OK", role: .cancel) {
+                    dismissErrorAlert()
+                }
+            } message: {
+                Text(errorAlertMessage ?? "")
+            }
+            .sheet(item: $filterEditorTarget) { target in
+                FilterEditorSheet(
+                    profileName: target.profileName,
+                    existingBand: target.existingBand,
+                    initialBand: target.initialBand,
+                    onSave: { savedBand in
+                        if target.existingBand != nil {
+                            profileStore.updateBand(in: target.profileID, band: savedBand, persist: true)
+                        } else {
+                            profileStore.addBand(to: target.profileID, band: savedBand)
+                        }
+                        selectedBandID = savedBand.id
+                        filterEditorTarget = nil
+                    },
+                    onDelete: target.existingBand.map { band in
+                        {
+                            profileStore.deleteBand(in: target.profileID, bandID: band.id)
+                            filterEditorTarget = nil
+                        }
+                    }
+                )
+            }
+    }
+
+    private var mainStage: some View {
         ZStack {
             LiquidGlassBackground()
 
@@ -96,147 +202,11 @@ public struct ContentView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
-        .tint(CrimsonTheme.crimson)
-        .onAppear {
-            syncSelectedBand()
-        }
-        .onChange(of: editingProfile?.id) { _, _ in
-            syncSelectedBand()
-        }
-        .onChange(of: editingProfile?.bands.count) { _, _ in
-            syncSelectedBand()
-        }
-        .onChange(of: profileStore.lastErrorMessage) { _, message in
-            if let message {
-                errorAlertMessage = message
-            }
-        }
-        .onChange(of: audioEngine.lastErrorMessage) { _, message in
-            if let message {
-                errorAlertMessage = message
-            }
-        }
-        .fileImporter(
-            isPresented: $isFileImporterPresented,
-            allowedContentTypes: importContentTypes,
-            allowsMultipleSelection: false
-        ) { result in
-            handleFileImport(result)
-        }
-        .alert("New Custom Profile", isPresented: $isNewCustomAlertPresented) {
-            TextField("Profile name", text: $newCustomNameDraft)
-            Button("Cancel", role: .cancel) {
-                newCustomNameDraft = ""
-            }
-            Button("Create") {
-                let name = newCustomNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                profileStore.createBlankProfile(name: name.isEmpty ? "Custom EQ" : name, initialBand: nil)
-                newCustomNameDraft = ""
-            }
-        } message: {
-            Text("Create a blank parametric EQ profile that you can edit interactively.")
-        }
-        .alert(
-            "Rename Profile",
-            isPresented: Binding(
-                get: { renamingProfile != nil },
-                set: { if !$0 { renamingProfile = nil } }
-            ),
-            presenting: renamingProfile
-        ) { profile in
-            TextField("Profile name", text: $renameDraft)
-            Button("Cancel", role: .cancel) {
-                renamingProfile = nil
-            }
-            Button("Save") {
-                profileStore.renameProfile(id: profile.id, newName: renameDraft)
-                renamingProfile = nil
-            }
-        } message: { profile in
-            Text("Enter a new name for \"\(profile.name)\".")
-        }
-        .alert(
-            "Auto-Switch Keyword",
-            isPresented: Binding(
-                get: { keywordEditingProfile != nil },
-                set: { if !$0 { keywordEditingProfile = nil } }
-            ),
-            presenting: keywordEditingProfile
-        ) { profile in
-            TextField("e.g. AirPods Pro, WH-1000XM5", text: $keywordDraft)
-            Button("Cancel", role: .cancel) {
-                keywordEditingProfile = nil
-            }
-            Button("Save") {
-                let trimmed = keywordDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                profileStore.setAutoSwitchKeyword(for: profile.id, keyword: trimmed.isEmpty ? nil : trimmed)
-                keywordEditingProfile = nil
-            }
-        } message: { profile in
-            Text("Automatically activate \"\(profile.name)\" when an audio output device name contains this text.")
-        }
-        .alert(
-            "Delete Profile",
-            isPresented: Binding(
-                get: { deletingProfile != nil },
-                set: { if !$0 { deletingProfile = nil } }
-            ),
-            presenting: deletingProfile
-        ) { profile in
-            Button("Cancel", role: .cancel) {
-                deletingProfile = nil
-            }
-            Button("Delete", role: .destructive) {
-                profileStore.deleteProfile(id: profile.id)
-                deletingProfile = nil
-            }
-        } message: { profile in
-            Text("Delete \"\(profile.name)\"? This cannot be undone.")
-        }
-        .alert(
-            "Notice",
-            isPresented: Binding(
-                get: { errorAlertMessage != nil },
-                set: {
-                    if !$0 {
-                        errorAlertMessage = nil
-                        profileStore.lastErrorMessage = nil
-                        audioEngine.lastErrorMessage = nil
-                    }
-                }
-            )
-        ) {
-            Button("OK", role: .cancel) {
-                errorAlertMessage = nil
-                profileStore.lastErrorMessage = nil
-                audioEngine.lastErrorMessage = nil
-            }
-        } message: {
-            Text(errorAlertMessage ?? "")
-        }
-        .sheet(item: $filterEditorTarget) { target in
-            FilterEditorSheet(
-                profileName: target.profileName,
-                existingBand: target.existingBand,
-                initialBand: target.initialBand,
-                onSave: { savedBand in
-                    if target.existingBand != nil {
-                        profileStore.updateBand(in: target.profileID, band: savedBand, persist: true)
-                    } else {
-                        profileStore.addBand(to: target.profileID, band: savedBand)
-                    }
-                    selectedBandID = savedBand.id
-                    filterEditorTarget = nil
-                },
-                onDelete: target.existingBand.map { band in
-                    {
-                        profileStore.deleteBand(in: target.profileID, bandID: band.id)
-                        filterEditorTarget = nil
-                    }
-                }
-            )
-        }
+    }
+
+    private func dismissErrorAlert() {
+        errorAlertMessage = nil
+        profileStore.lastErrorMessage = nil
     }
 
     // MARK: - Top Floating Native Liquid Glass Bar
@@ -782,7 +752,7 @@ public struct ContentView: View {
                 .accessibilityLabel("Toggle Band Power")
 
                 Button(role: .destructive) {
-                    profileStore.deleteBand(profileID: profile.id, bandID: band.id)
+                    profileStore.deleteBand(in: profile.id, bandID: band.id)
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 11.5, weight: .semibold))
@@ -1301,5 +1271,72 @@ private struct FilterEditorSheet: View {
         }
         .preferredColorScheme(.dark)
         .tint(CrimsonTheme.crimson)
+    }
+}
+
+private struct ProfileAlertsModifier: ViewModifier {
+    @ObservedObject var profileStore: ProfileStore
+    @Binding var isNewCustomAlertPresented: Bool
+    @Binding var newCustomNameDraft: String
+    let isRenameAlertPresented: Binding<Bool>
+    @Binding var renamingProfile: EQProfile?
+    @Binding var renameDraft: String
+    let isKeywordAlertPresented: Binding<Bool>
+    @Binding var keywordEditingProfile: EQProfile?
+    @Binding var keywordDraft: String
+    let isDeleteAlertPresented: Binding<Bool>
+    @Binding var deletingProfile: EQProfile?
+
+    func body(content: Content) -> some View {
+        content
+            .alert("New Custom Profile", isPresented: $isNewCustomAlertPresented) {
+                TextField("Profile name", text: $newCustomNameDraft)
+                Button("Cancel", role: .cancel) {
+                    newCustomNameDraft = ""
+                }
+                Button("Create") {
+                    let name = newCustomNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    profileStore.createBlankProfile(name: name.isEmpty ? "Custom EQ" : name, initialBand: nil)
+                    newCustomNameDraft = ""
+                }
+            } message: {
+                Text("Create a blank parametric EQ profile that you can edit interactively.")
+            }
+            .alert("Rename Profile", isPresented: isRenameAlertPresented, presenting: renamingProfile) { profile in
+                TextField("Profile name", text: $renameDraft)
+                Button("Cancel", role: .cancel) {
+                    renamingProfile = nil
+                }
+                Button("Save") {
+                    profileStore.renameProfile(id: profile.id, newName: renameDraft)
+                    renamingProfile = nil
+                }
+            } message: { profile in
+                Text("Enter a new name for \"\(profile.name)\".")
+            }
+            .alert("Auto-Switch Keyword", isPresented: isKeywordAlertPresented, presenting: keywordEditingProfile) { profile in
+                TextField("e.g. AirPods Pro, WH-1000XM5", text: $keywordDraft)
+                Button("Cancel", role: .cancel) {
+                    keywordEditingProfile = nil
+                }
+                Button("Save") {
+                    let trimmed = keywordDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    profileStore.setAutoSwitchKeyword(for: profile.id, keyword: trimmed.isEmpty ? nil : trimmed)
+                    keywordEditingProfile = nil
+                }
+            } message: { profile in
+                Text("Automatically activate \"\(profile.name)\" when an audio output device name contains this text.")
+            }
+            .alert("Delete Profile", isPresented: isDeleteAlertPresented, presenting: deletingProfile) { profile in
+                Button("Cancel", role: .cancel) {
+                    deletingProfile = nil
+                }
+                Button("Delete", role: .destructive) {
+                    profileStore.deleteProfile(id: profile.id)
+                    deletingProfile = nil
+                }
+            } message: { profile in
+                Text("Delete \"\(profile.name)\"? This cannot be undone.")
+            }
     }
 }
