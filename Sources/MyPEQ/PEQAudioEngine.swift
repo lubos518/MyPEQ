@@ -1,174 +1,12 @@
 //  PEQAudioEngine.swift
-//  Bit-transparent Float32 audio engine hosting the ETLinkReceiver loopback socket,
-//  exact EqualizerAPO Q-to-bandwidth 20-band AVAudioUnitEQ, and A2DP/wired routing.
+//  Low-overhead audio engine driving the 64-bit C DSP + CoreAudio RemoteIO unit directly,
+//  hosting the ETLinkReceiver loopback socket, adaptive I/O buffers, and A2DP/wired routing.
 
 import AVFoundation
 import Combine
-import Darwin
 import Foundation
 import Network
 import os
-
-private final class PCMRenderContext: @unchecked Sendable {
-    let maxFrames: Int
-    let scratchInterleaved: UnsafeMutablePointer<Float>
-    private let lock = OSAllocatedUnfairLock(initialState: RenderState())
-    private weak var eqNodeRef: AVAudioUnitEQ?
-    private var silentFramesRendered: Int = 0
-    private var hibernationHandler: (@Sendable (Bool) -> Void)?
-
-    private struct RenderState {
-        var isMuted: Bool = false
-        var isMasterEnabled: Bool = true
-        var isEqHibernating: Bool = false
-    }
-
-    var isMuted: Bool {
-        get { lock.withLock { $0.isMuted } }
-        set { lock.withLock { $0.isMuted = newValue } }
-    }
-
-    var isMasterEnabled: Bool {
-        get { lock.withLock { $0.isMasterEnabled } }
-        set { lock.withLock { $0.isMasterEnabled = newValue } }
-    }
-
-    var isEqHibernating: Bool {
-        lock.withLock { $0.isEqHibernating }
-    }
-
-    init(maxFrames: Int = 8192) {
-        self.maxFrames = maxFrames
-        self.scratchInterleaved = .allocate(capacity: maxFrames * 2)
-        self.scratchInterleaved.initialize(repeating: 0.0, count: maxFrames * 2)
-    }
-
-    deinit {
-        scratchInterleaved.deinitialize(count: maxFrames * 2)
-        scratchInterleaved.deallocate()
-    }
-
-    func attach(eqNode: AVAudioUnitEQ, onHibernationChange: @escaping @Sendable (Bool) -> Void) {
-        lock.withLock { state in
-            eqNodeRef = eqNode
-            hibernationHandler = onHibernationChange
-            silentFramesRendered = 0
-            state.isEqHibernating = false
-        }
-    }
-
-    func resetRenderState() {
-        lock.withLock { state in
-            silentFramesRendered = 0
-            state.isEqHibernating = false
-        }
-    }
-
-    func snapshotFlags() -> (isMuted: Bool, isMasterEnabled: Bool) {
-        lock.withLock { ($0.isMuted, $0.isMasterEnabled) }
-    }
-
-    func recordSilence(frames: Int) {
-        var edge: (AVAudioUnitEQ?, (@Sendable (Bool) -> Void)?)?
-        lock.withLock { state in
-            silentFramesRendered += frames
-            if silentFramesRendered >= 96_000, !state.isEqHibernating {
-                state.isEqHibernating = true
-                edge = (eqNodeRef, hibernationHandler)
-            }
-        }
-        if let (eqNode, handler) = edge {
-            eqNode?.bypass = true
-            handler?(true)
-        }
-    }
-
-    func recordActiveAudio() {
-        var edge: (AVAudioUnitEQ?, Bool, (@Sendable (Bool) -> Void)?)?
-        lock.withLock { state in
-            silentFramesRendered = 0
-            if state.isEqHibernating {
-                state.isEqHibernating = false
-                edge = (eqNodeRef, state.isMasterEnabled, hibernationHandler)
-            }
-        }
-        if let (eqNode, masterEnabled, handler) = edge {
-            eqNode?.bypass = !masterEnabled
-            handler?(false)
-        }
-    }
-}
-
-private func makeLoopbackSourceNode(format: AVAudioFormat, context: PCMRenderContext) -> AVAudioSourceNode {
-    return AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
-        let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
-        let requestedFrames = Int(frameCount)
-        let framesToRead = min(requestedFrames, context.maxFrames)
-        let flags = context.snapshotFlags()
-
-        let gotFrames = (framesToRead > 0)
-            ? Int(MyPEQReceiverReadPCM(context.scratchInterleaved, UInt32(framesToRead)))
-            : 0
-
-        if flags.isMuted || gotFrames == 0 {
-            for i in 0..<abl.count {
-                let channels = max(Int(abl[i].mNumberChannels), 1)
-                let byteSize = requestedFrames * channels * MemoryLayout<Float>.size
-                if let ptr = abl[i].mData {
-                    memset(ptr, 0, byteSize)
-                }
-                abl[i].mDataByteSize = UInt32(byteSize)
-            }
-            context.recordSilence(frames: requestedFrames)
-            return noErr
-        }
-
-        context.recordActiveAudio()
-
-        if abl.count >= 2,
-           let leftRaw = abl[0].mData,
-           let rightRaw = abl[1].mData {
-            let left = leftRaw.assumingMemoryBound(to: Float.self)
-            let right = rightRaw.assumingMemoryBound(to: Float.self)
-            let interleaved = context.scratchInterleaved
-
-            for i in 0..<gotFrames {
-                left[i] = interleaved[i &* 2]
-                right[i] = interleaved[i &* 2 &+ 1]
-            }
-            if gotFrames < requestedFrames {
-                let remBytes = (requestedFrames - gotFrames) * MemoryLayout<Float>.size
-                memset(left.advanced(by: gotFrames), 0, remBytes)
-                memset(right.advanced(by: gotFrames), 0, remBytes)
-            }
-            abl[0].mDataByteSize = UInt32(requestedFrames * MemoryLayout<Float>.size)
-            abl[1].mDataByteSize = UInt32(requestedFrames * MemoryLayout<Float>.size)
-        } else if abl.count == 1, let singleRaw = abl[0].mData {
-            let dst = singleRaw.assumingMemoryBound(to: Float.self)
-            let channels = max(Int(abl[0].mNumberChannels), 1)
-            let interleaved = context.scratchInterleaved
-
-            if channels == 2 {
-                dst.update(from: interleaved, count: gotFrames * 2)
-                if gotFrames < requestedFrames {
-                    let remBytes = (requestedFrames - gotFrames) * 2 * MemoryLayout<Float>.size
-                    memset(dst.advanced(by: gotFrames * 2), 0, remBytes)
-                }
-            } else {
-                for i in 0..<gotFrames {
-                    dst[i] = 0.5 * (interleaved[i &* 2] + interleaved[i &* 2 &+ 1])
-                }
-                if gotFrames < requestedFrames {
-                    let remBytes = (requestedFrames - gotFrames) * MemoryLayout<Float>.size
-                    memset(dst.advanced(by: gotFrames), 0, remBytes)
-                }
-            }
-            abl[0].mDataByteSize = UInt32(requestedFrames * channels * MemoryLayout<Float>.size)
-        }
-
-        return noErr
-    }
-}
 
 @MainActor
 public final class PEQAudioEngine: ObservableObject {
@@ -212,22 +50,36 @@ public final class PEQAudioEngine: ObservableObject {
         }
     }
 
+    @Published public var isLowLatencyEnabled: Bool = false {
+        didSet {
+            guard isInitialized else { return }
+            UserDefaults.standard.set(isLowLatencyEnabled, forKey: Self.lowLatencyDefaultsKey)
+            updateIOBufferDuration(activeStream: isStreamingAudio, force: true)
+        }
+    }
+
+    @Published public var isLimiterEnabled: Bool = true {
+        didSet {
+            guard isInitialized else { return }
+            UserDefaults.standard.set(isLimiterEnabled, forKey: Self.limiterEnabledDefaultsKey)
+            MyPEQDSPSetLimiterEnabled(isLimiterEnabled)
+        }
+    }
+
     public let advertisedServiceName: String
 
     private static let linkFixedSampleRate: Double = 48000.0
-    private static let activeIOBufferDuration: TimeInterval = 0.005
-    private static let idleIOBufferDuration: TimeInterval = 0.085
+    private static let musicEcoIOBufferDuration: TimeInterval = 0.040
+    private static let lowLatencyIOBufferDuration: TimeInterval = 0.010
+    private static let idleIOBufferDuration: TimeInterval = 0.093
     private static let ecoStandbyGraceSeconds: TimeInterval = 30.0
     private static let masterEnabledDefaultsKey = "cz.lubos.mypeq.masterEnabled"
     private static let ecoModeDefaultsKey = "cz.lubos.mypeq.ecoModeEnabled"
+    private static let lowLatencyDefaultsKey = "cz.lubos.mypeq.lowLatencyEnabled"
+    private static let limiterEnabledDefaultsKey = "cz.lubos.mypeq.limiterEnabled"
     private let logger = Logger(subsystem: "cz.lubos.mypeq", category: "audio-engine")
 
-    private var engine = AVAudioEngine()
-    private var eqNode = AVAudioUnitEQ(numberOfBands: APOParser.maxHardwareBands)
-    private var sourceNode: AVAudioSourceNode?
-    private let renderContext = PCMRenderContext()
     private var activeProfile: EQProfile?
-
     private var isInitialized = false
     private var isSpeakerOverrideActive = false
     private var routeEscapeAttempts = 0
@@ -235,7 +87,7 @@ public final class PEQAudioEngine: ObservableObject {
     private var lastStartAttempt: TimeInterval = 0
     private var isInterrupted = false
     private var lastObservedReceivedFrames: UInt64 = 0
-    private var isLowPowerBufferDuration = false
+    private var appliedBufferDuration: TimeInterval = -1.0
     private var isInBackground = false
 
     private var statusTimer: Timer?
@@ -252,7 +104,14 @@ public final class PEQAudioEngine: ObservableObject {
         if UserDefaults.standard.object(forKey: Self.ecoModeDefaultsKey) != nil {
             self.isEcoModeEnabled = UserDefaults.standard.bool(forKey: Self.ecoModeDefaultsKey)
         }
-        self.renderContext.isMasterEnabled = self.isMasterEnabled
+        if UserDefaults.standard.object(forKey: Self.lowLatencyDefaultsKey) != nil {
+            self.isLowLatencyEnabled = UserDefaults.standard.bool(forKey: Self.lowLatencyDefaultsKey)
+        }
+        if UserDefaults.standard.object(forKey: Self.limiterEnabledDefaultsKey) != nil {
+            self.isLimiterEnabled = UserDefaults.standard.bool(forKey: Self.limiterEnabledDefaultsKey)
+        }
+        MyPEQDSPSetMasterEnabled(self.isMasterEnabled)
+        MyPEQDSPSetLimiterEnabled(self.isLimiterEnabled)
         self.isInitialized = true
         // Keep 127.0.0.1:47102 (ET_LINK_PORT) open immediately so MediaDeviceExtension can connect at any time.
         self.isReceiverListening = MyPEQReceiverStart()
@@ -264,7 +123,7 @@ public final class PEQAudioEngine: ObservableObject {
         ecoStandbyWorkItem = nil
         isEcoStandby = false
 
-        if isEngineRunning && engine.isRunning {
+        if isEngineRunning && MyPEQDSPIsRunning() {
             if !isInBackground && statusTimer == nil {
                 startStatusTimer()
             }
@@ -292,14 +151,29 @@ public final class PEQAudioEngine: ObservableObject {
         sampleRate = sessionRate > 0 ? sessionRate : Self.linkFixedSampleRate
         MyPEQReceiverSetSampleRate(Self.linkFixedSampleRate)
 
-        rebuildAndStartGraph()
+        let started = MyPEQDSPStart(Self.linkFixedSampleRate) { hibernating in
+            Task { @MainActor in
+                PEQAudioEngine.shared.handleRenderHibernationChange(hibernating)
+            }
+        }
+        isEngineRunning = started
+        isIdleHibernating = false
+
+        if started {
+            if isReceiverListening {
+                lastErrorMessage = nil
+            }
+        } else {
+            lastErrorMessage = "Failed to start CoreAudio RemoteIO 64-bit DSP unit."
+        }
+
         applyCurrentParameters()
         if !isInBackground {
             startStatusTimer()
         }
         refreshRouteState()
         refreshStatusSnapshot()
-        logger.notice("PEQAudioEngine started: engine=\(self.isEngineRunning) listening=\(self.isReceiverListening) route=\(self.outputRouteName, privacy: .public) sr=\(Int(self.sampleRate))")
+        logger.notice("PEQAudioEngine started (RemoteIO 64-bit): running=\(self.isEngineRunning) listening=\(self.isReceiverListening) route=\(self.outputRouteName, privacy: .public) sr=\(Int(self.sampleRate))")
     }
 
     public func stop(keepListening: Bool = false) {
@@ -308,20 +182,17 @@ public final class PEQAudioEngine: ObservableObject {
         ecoStandbyWorkItem?.cancel()
         ecoStandbyWorkItem = nil
 
-        renderContext.isMuted = false
-        renderContext.resetRenderState()
+        MyPEQDSPSetMuted(false)
+        MyPEQDSPStop()
+
         if isSpeakerOverrideActive {
             try? AVAudioSession.sharedInstance().overrideOutputAudioPort(.none)
         }
         isSpeakerOverrideActive = false
         routeEscapeAttempts = 0
         lastRouteEscapeTime = 0
+        appliedBufferDuration = -1.0
 
-        engine.stop()
-        if let sourceNode {
-            engine.detach(sourceNode)
-            self.sourceNode = nil
-        }
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
 
         if !keepListening {
@@ -331,7 +202,6 @@ public final class PEQAudioEngine: ObservableObject {
         isEngineRunning = false
         isStreamingAudio = false
         isIdleHibernating = false
-        isLowPowerBufferDuration = false
         bufferedFrames = 0
     }
 
@@ -346,7 +216,7 @@ public final class PEQAudioEngine: ObservableObject {
         } else {
             ecoStandbyWorkItem?.cancel()
             ecoStandbyWorkItem = nil
-            if isEcoStandby || (!engine.isRunning && !isInterrupted) {
+            if isEcoStandby || (!MyPEQDSPIsRunning() && !isInterrupted) {
                 isEcoStandby = false
                 start()
             } else {
@@ -366,7 +236,7 @@ public final class PEQAudioEngine: ObservableObject {
         APOParser.bandwidthInOctaves(fromQ: qValue)
     }
 
-    // MARK: - Private Setup & Graph
+    // MARK: - Private Setup & DSP Parameters
 
     private func triggerLocalNetworkPermissionIfNeeded() {
         guard !hasTriggeredLocalNetworkPrompt else { return }
@@ -401,12 +271,8 @@ public final class PEQAudioEngine: ObservableObject {
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            // Matching EffectDeck's session configuration: .playAndRecord avoids
-            // MediaExperience assigning LongFormAudio routing policy (which pulls the app
-            // onto its own virtual route) while keeping A2DP Bluetooth headphones active
-            // and allowing overrideOutputAudioPort(.speaker) as an escape hatch.
             let activeStreamNow = MyPEQReceiverIsStreaming()
-            let initialDuration = activeStreamNow ? Self.activeIOBufferDuration : Self.idleIOBufferDuration
+            let initialDuration = targetBufferDuration(activeStream: activeStreamNow)
             try session.setCategory(
                 .playAndRecord,
                 mode: .default,
@@ -414,7 +280,7 @@ public final class PEQAudioEngine: ObservableObject {
             )
             try? session.setPreferredSampleRate(Self.linkFixedSampleRate)
             try? session.setPreferredIOBufferDuration(initialDuration)
-            isLowPowerBufferDuration = !activeStreamNow
+            appliedBufferDuration = initialDuration
             try session.setActive(true)
             pinInputToBuiltInMic(session)
 
@@ -451,107 +317,55 @@ public final class PEQAudioEngine: ObservableObject {
         try? session.setPreferredInput(builtInMic)
     }
 
-    private func rebuildAndStartGraph() {
-        engine.stop()
-        if let sourceNode {
-            engine.detach(sourceNode)
-            self.sourceNode = nil
-        }
-        if eqNode.engine != nil {
-            engine.detach(eqNode)
-        }
-        engine.reset()
-
-        // ETLinkReceiver delivers 48 kHz 32-bit Float32 stereo frames from MyPEQExtension.
-        // Keeping the DSP graph fixed at 48 kHz lets mainMixerNode->outputNode handle any
-        // hardware rate seamlessly without tearing down the engine on route transitions.
-        guard let linkFormat = AVAudioFormat(standardFormatWithSampleRate: Self.linkFixedSampleRate, channels: 2) else {
-            lastErrorMessage = "Failed to initialize 48 kHz Float32 stereo format."
-            return
-        }
-
-        renderContext.attach(eqNode: eqNode) { hibernating in
-            DispatchQueue.main.async {
-                PEQAudioEngine.shared.handleRenderHibernationChange(hibernating)
-            }
-        }
-        isIdleHibernating = false
-
-        let source = makeLoopbackSourceNode(format: linkFormat, context: renderContext)
-        sourceNode = source
-
-        engine.attach(source)
-        engine.attach(eqNode)
-
-        engine.connect(source, to: eqNode, format: linkFormat)
-        engine.connect(eqNode, to: engine.mainMixerNode, format: linkFormat)
-        engine.mainMixerNode.outputVolume = 1.0
-        engine.prepare()
-
-        do {
-            try engine.start()
-            isEngineRunning = engine.isRunning
-            if isEngineRunning && isReceiverListening {
-                lastErrorMessage = nil
-            }
-        } catch {
-            let ns = error as NSError
-            logger.error("AVAudioEngine start failed: \(ns.domain, privacy: .public) \(ns.code) \(ns.localizedDescription, privacy: .public)")
-            lastErrorMessage = "AudioEngine \(ns.domain) (\(ns.code)): \(ns.localizedDescription)"
-            isEngineRunning = false
-        }
-    }
-
     private func applyCurrentParameters() {
-        renderContext.isMasterEnabled = isMasterEnabled
-        let hardwareBands = eqNode.bands
+        MyPEQDSPSetMasterEnabled(isMasterEnabled)
+        MyPEQDSPSetLimiterEnabled(isLimiterEnabled)
 
         guard isMasterEnabled, let profile = activeProfile else {
-            eqNode.globalGain = 0.0
-            for bandParam in hardwareBands {
-                bandParam.bypass = true
-            }
-            eqNode.bypass = true
+            MyPEQDSPUpdateBands(0.0, nil, 0)
             return
         }
 
-        eqNode.globalGain = EQProfile.clampPreamp(profile.preampDB)
-
-        let activeSlice = Array(profile.bands.prefix(hardwareBands.count))
-        for (index, bandParam) in hardwareBands.enumerated() {
-            guard index < activeSlice.count else {
-                bandParam.gain = 0.0
-                bandParam.bypass = true
-                continue
-            }
-
-            let band = activeSlice[index]
+        let activeSlice = Array(profile.bands.prefix(Int(MYPEQ_DSP_MAX_BANDS)))
+        let specs: [MyPEQBandSpec] = activeSlice.map { band in
+            let kind: MyPEQFilterKind
             switch band.type {
             case .pk:
-                bandParam.filterType = .parametric
+                kind = MYPEQ_FILTER_PK
             case .lsc, .ls:
-                bandParam.filterType = .lowShelf
+                kind = MYPEQ_FILTER_LS
             case .hsc, .hs:
-                bandParam.filterType = .highShelf
+                kind = MYPEQ_FILTER_HS
             }
-
-            bandParam.frequency = EQBand.clampFrequency(band.frequency)
-            bandParam.gain = min(max(band.gain, -30.0), 24.0)
-            bandParam.bandwidth = APOParser.bandwidthInOctaves(fromQ: band.q)
-            bandParam.bypass = !band.isEnabled
+            return MyPEQBandSpec(
+                frequency: Double(EQBand.clampFrequency(band.frequency)),
+                gainDB: Double(EQBand.clampGain(band.gain)),
+                q: Double(EQBand.clampQ(band.q)),
+                kind: kind,
+                enabled: band.isEnabled
+            )
         }
 
-        if !renderContext.isEqHibernating {
-            eqNode.bypass = false
+        let preamp = Double(EQProfile.clampPreamp(profile.preampDB))
+        specs.withUnsafeBufferPointer { ptr in
+            MyPEQDSPUpdateBands(preamp, ptr.baseAddress, UInt32(specs.count))
         }
     }
 
-    private func updateIOBufferDuration(activeStream: Bool) {
+    private func targetBufferDuration(activeStream: Bool) -> TimeInterval {
+        guard activeStream else {
+            return Self.idleIOBufferDuration
+        }
+        return isLowLatencyEnabled ? Self.lowLatencyIOBufferDuration : Self.musicEcoIOBufferDuration
+    }
+
+    private func updateIOBufferDuration(activeStream: Bool, force: Bool = false) {
         guard isEngineRunning else { return }
-        let wantLowPower = !activeStream
-        guard isLowPowerBufferDuration != wantLowPower else { return }
-        isLowPowerBufferDuration = wantLowPower
-        let target = activeStream ? Self.activeIOBufferDuration : Self.idleIOBufferDuration
+        let target = targetBufferDuration(activeStream: activeStream)
+        if !force, abs(appliedBufferDuration - target) < 0.001 {
+            return
+        }
+        appliedBufferDuration = target
         try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(target)
         logger.notice("PEQAudioEngine IO buffer=\(Int(target * 1000))ms active=\(activeStream)")
     }
@@ -639,7 +453,7 @@ public final class PEQAudioEngine: ObservableObject {
             }
         }
 
-        if !engine.isRunning && !isInterrupted && !isEcoStandby {
+        if !MyPEQDSPIsRunning() && !isInterrupted && !isEcoStandby {
             let now = ProcessInfo.processInfo.systemUptime
             if now - lastStartAttempt >= 1.0 {
                 stop(keepListening: true)
@@ -692,18 +506,6 @@ public final class PEQAudioEngine: ObservableObject {
 
         notificationTokens.append(
             center.addObserver(
-                forName: .AVAudioEngineConfigurationChange,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.handleEngineConfigurationChange()
-                }
-            }
-        )
-
-        notificationTokens.append(
-            center.addObserver(
                 forName: Notification.Name("ETLinkReceiverStateDidChangeNotification"),
                 object: nil,
                 queue: .main
@@ -724,8 +526,6 @@ public final class PEQAudioEngine: ObservableObject {
                     self?.isInterrupted = false
                     self?.isEcoStandby = false
                     self?.stop(keepListening: true)
-                    self?.engine = AVAudioEngine()
-                    self?.eqNode = AVAudioUnitEQ(numberOfBands: APOParser.maxHardwareBands)
                     self?.start()
                 }
             }
@@ -738,7 +538,7 @@ public final class PEQAudioEngine: ObservableObject {
         if isHeadphoneConnected {
             ecoStandbyWorkItem?.cancel()
             ecoStandbyWorkItem = nil
-            if (isEcoStandby || !engine.isRunning) && !isInterrupted {
+            if (isEcoStandby || !MyPEQDSPIsRunning()) && !isInterrupted {
                 let now = ProcessInfo.processInfo.systemUptime
                 if isEcoStandby || now - lastStartAttempt >= 1.0 {
                     isEcoStandby = false
@@ -751,23 +551,12 @@ public final class PEQAudioEngine: ObservableObject {
             scheduleEcoStandbyCheck()
         }
 
-        if !engine.isRunning && !isInterrupted && !isEcoStandby {
+        if !MyPEQDSPIsRunning() && !isInterrupted && !isEcoStandby {
             let now = ProcessInfo.processInfo.systemUptime
             if now - lastStartAttempt >= 1.0 {
                 stop(keepListening: true)
                 start()
             }
-        }
-    }
-
-    private func handleEngineConfigurationChange() {
-        refreshRouteState()
-
-        guard !engine.isRunning, !isInterrupted, !isEcoStandby else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        if now - lastStartAttempt >= 1.0 {
-            stop(keepListening: true)
-            start()
         }
     }
 
@@ -809,7 +598,7 @@ public final class PEQAudioEngine: ObservableObject {
             outputRouteName = "No Output"
             isHeadphoneConnected = false
             isLoopbackDetected = false
-            renderContext.isMuted = false
+            MyPEQDSPSetMuted(false)
             return
         }
 
@@ -822,7 +611,7 @@ public final class PEQAudioEngine: ObservableObject {
             $0.portType == .builtInSpeaker
         }
 
-        renderContext.isMuted = loopback
+        MyPEQDSPSetMuted(loopback)
 
         let now = ProcessInfo.processInfo.systemUptime
         if loopback {
@@ -886,7 +675,7 @@ public final class PEQAudioEngine: ObservableObject {
             isReceiverListening = listening
         }
 
-        if !engine.isRunning && !isInterrupted && !isEcoStandby {
+        if !MyPEQDSPIsRunning() && !isInterrupted && !isEcoStandby {
             let now = ProcessInfo.processInfo.systemUptime
             if now - lastStartAttempt >= 1.0 {
                 stop(keepListening: true)
@@ -895,7 +684,7 @@ public final class PEQAudioEngine: ObservableObject {
             }
         }
 
-        let running = engine.isRunning
+        let running = MyPEQDSPIsRunning()
         if isEngineRunning != running {
             isEngineRunning = running
         }
@@ -916,7 +705,7 @@ public final class PEQAudioEngine: ObservableObject {
             receivedFrames = totalRecv
         }
 
-        let hibernating = renderContext.isEqHibernating
+        let hibernating = MyPEQDSPIsHibernating()
         if isIdleHibernating != hibernating {
             isIdleHibernating = hibernating
         }

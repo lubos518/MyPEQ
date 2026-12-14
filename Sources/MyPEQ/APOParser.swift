@@ -128,7 +128,7 @@ public enum APOParserError: LocalizedError, Equatable {
 }
 
 public enum APOParser {
-    public static let maxHardwareBands = 20
+    public static let maxHardwareBands = 64
 
     private static let defaultShelfQ: Float = 0.70710678
 

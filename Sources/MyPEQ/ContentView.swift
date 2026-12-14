@@ -567,6 +567,42 @@ public struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                     .nativeGlassPanel(cornerRadius: 22, interactive: true)
+
+                    // Tile 5: BUFFER (Music 40ms battery saver vs Low 10ms)
+                    Button {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
+                            audioEngine.isLowLatencyEnabled.toggle()
+                        }
+                    } label: {
+                        bentoCompactTileContent(
+                            label: "BUFFER",
+                            value: audioEngine.isLowLatencyEnabled ? "LOW 10ms" : "MUSIC 40ms",
+                            subtitle: audioEngine.isLowLatencyEnabled ? "VIDEO / GAMES" : "8X LESS WAKEUPS",
+                            isActiveDot: !audioEngine.isLowLatencyEnabled
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .nativeGlassPanel(cornerRadius: 20, interactive: true)
+
+                    // Tile 6: TRANSPARENT SOFT LIMITER
+                    Button {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
+                            audioEngine.isLimiterEnabled.toggle()
+                        }
+                    } label: {
+                        bentoCompactTileContent(
+                            label: "LIMITER",
+                            value: audioEngine.isLimiterEnabled ? "SOFT -0.2" : "RAW OFF",
+                            subtitle: audioEngine.isLimiterEnabled ? "ANTI-CLIPPING" : "PURE PASSTHROUGH",
+                            isActiveDot: audioEngine.isLimiterEnabled
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .nativeGlassPanel(
+                        cornerRadius: 20,
+                        tint: audioEngine.isLimiterEnabled ? NothingTheme.redSoft : nil,
+                        interactive: true
+                    )
                 }
             }
 
@@ -627,9 +663,44 @@ public struct ContentView: View {
             return "EQ BYPASSED"
         }
         if audioEngine.isStreamingAudio {
-            return String(format: "%.0f KHZ FLOAT", audioEngine.sampleRate / 1000.0)
+            return String(format: "64-BIT • %.0f KHZ", audioEngine.sampleRate / 1000.0)
         }
         return audioEngine.isEcoStandby ? "ECO SLEEPING" : "LISTENING"
+    }
+
+    private func bentoCompactTileContent(
+        label: String,
+        value: String,
+        subtitle: String,
+        isActiveDot: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label)
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(NothingTheme.inkMuted)
+                Spacer()
+                Circle()
+                    .fill(isActiveDot ? NothingTheme.red : NothingTheme.inkSubtle)
+                    .frame(width: 6, height: 6)
+            }
+
+            Text(value)
+                .font(.system(size: 14.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(NothingTheme.ink)
+                .lineLimit(1)
+                .padding(.top, 4)
+
+            Text(subtitle)
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundStyle(NothingTheme.inkMuted)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private func bentoSquareTileContent(
