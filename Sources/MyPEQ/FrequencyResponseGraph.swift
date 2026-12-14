@@ -1,5 +1,5 @@
 //  FrequencyResponseGraph.swift
-//  Stark OLED #000000 interactive logarithmic frequency response visualizer (20 Hz – 20 kHz, ±18 dB).
+//  Nothing OS / Nothing X logarithmic frequency response visualizer (20 Hz – 20 kHz, ±18 dB).
 
 import SwiftUI
 
@@ -8,6 +8,8 @@ public struct FrequencyResponseGraph: View {
     public let sampleRate: Double
     public let editableBands: [EQBand]
     public let selectedBandID: UUID?
+    public let isInteractive: Bool
+    public let compact: Bool
     public let onSelectBand: ((UUID) -> Void)?
     public let onDragBand: ((UUID, Float, Float, Bool) -> Void)?
 
@@ -38,6 +40,8 @@ public struct FrequencyResponseGraph: View {
         sampleRate: Double = 48000.0,
         editableBands: [EQBand] = [],
         selectedBandID: UUID? = nil,
+        isInteractive: Bool = false,
+        compact: Bool = false,
         onSelectBand: ((UUID) -> Void)? = nil,
         onDragBand: ((UUID, Float, Float, Bool) -> Void)? = nil
     ) {
@@ -45,27 +49,43 @@ public struct FrequencyResponseGraph: View {
         self.sampleRate = sampleRate
         self.editableBands = editableBands
         self.selectedBandID = selectedBandID
+        self.isInteractive = isInteractive
+        self.compact = compact
         self.onSelectBand = onSelectBand
         self.onDragBand = onDragBand
     }
 
     public var body: some View {
         VStack(spacing: 0) {
-            hudHeader
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
-                .padding(.bottom, 4)
+            if !compact {
+                hudHeader
+                    .padding(.horizontal, 10)
+                    .padding(.top, 4)
+                    .padding(.bottom, 4)
+            }
 
             GeometryReader { geometry in
-                let plotRect = plotBounds(for: geometry.size)
+                graphCanvas(plotRect: plotBounds(for: geometry.size))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilitySummary)
+    }
 
-                Canvas { context, _ in
-                    drawGrid(in: &context, plotRect: plotRect)
-                    drawPreampLine(in: &context, plotRect: plotRect)
-                    drawCurve(in: &context, plotRect: plotRect)
-                    drawSelectedCrosshair(in: &context, plotRect: plotRect)
-                    drawBandNodes(in: &context, plotRect: plotRect)
-                }
+    @ViewBuilder
+    private func graphCanvas(plotRect: CGRect) -> some View {
+        let baseCanvas = Canvas { context, _ in
+            drawGrid(in: &context, plotRect: plotRect)
+            drawPreampLine(in: &context, plotRect: plotRect)
+            drawCurve(in: &context, plotRect: plotRect)
+            if isInteractive {
+                drawSelectedCrosshair(in: &context, plotRect: plotRect)
+            }
+            drawBandNodes(in: &context, plotRect: plotRect)
+        }
+
+        if isInteractive {
+            baseCanvas
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -76,11 +96,9 @@ public struct FrequencyResponseGraph: View {
                             handleDragEnded(value, in: plotRect)
                         }
                 )
-            }
+        } else {
+            baseCanvas
         }
-        .background(CrimsonTheme.canvas)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilitySummary)
     }
 
     // MARK: - HUD Header
@@ -92,46 +110,39 @@ public struct FrequencyResponseGraph: View {
                 let band = editableBands[index]
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(band.isEnabled ? CrimsonTheme.crimson : CrimsonTheme.textTertiary)
+                        .fill(band.isEnabled ? NothingTheme.red : NothingTheme.inkSubtle)
                         .frame(width: 6, height: 6)
 
                     Text("B\(index + 1) \(band.type.shortLabel)")
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(CrimsonTheme.textPrimary)
+                        .foregroundStyle(NothingTheme.ink)
 
                     Text("•")
-                        .foregroundStyle(CrimsonTheme.textTertiary)
+                        .foregroundStyle(NothingTheme.inkSubtle)
 
                     Text(formatHz(band.frequency))
                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(CrimsonTheme.textPrimary)
+                        .foregroundStyle(NothingTheme.ink)
 
                     Text("•")
-                        .foregroundStyle(CrimsonTheme.textTertiary)
+                        .foregroundStyle(NothingTheme.inkSubtle)
 
                     Text(String(format: "%+.1f dB", band.gain))
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(band.isEnabled ? CrimsonTheme.crimson : CrimsonTheme.textSecondary)
-
-                    Text("•")
-                        .foregroundStyle(CrimsonTheme.textTertiary)
-
-                    Text(String(format: "Q %.2f", band.q))
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(CrimsonTheme.textSecondary)
+                        .foregroundStyle(band.isEnabled ? NothingTheme.red : NothingTheme.inkMuted)
                 }
             } else {
                 Text("20 HZ – 20 KHZ")
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .tracking(0.8)
-                    .foregroundStyle(CrimsonTheme.textTertiary)
+                    .foregroundStyle(NothingTheme.inkMuted)
             }
 
             Spacer(minLength: 8)
 
             Text(String(format: "PRE %+.1f dB", profile.preampDB))
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(abs(profile.preampDB) > 0.05 ? CrimsonTheme.textSecondary : CrimsonTheme.textTertiary)
+                .foregroundStyle(abs(profile.preampDB) > 0.05 ? NothingTheme.ink : NothingTheme.inkMuted)
         }
         .lineLimit(1)
     }
@@ -139,10 +150,10 @@ public struct FrequencyResponseGraph: View {
     // MARK: - Coordinate Mapping
 
     private func plotBounds(for size: CGSize) -> CGRect {
-        let left: CGFloat = 28
-        let right: CGFloat = 10
-        let top: CGFloat = 10
-        let bottom: CGFloat = 20
+        let left: CGFloat = compact ? 22 : 28
+        let right: CGFloat = 8
+        let top: CGFloat = compact ? 6 : 10
+        let bottom: CGFloat = 18
         return CGRect(
             x: left,
             y: top,
@@ -183,8 +194,9 @@ public struct FrequencyResponseGraph: View {
     // MARK: - Canvas Drawing
 
     private func drawGrid(in context: inout GraphicsContext, plotRect: CGRect) {
-        // Horizontal dB lines
-        for db in Self.dbGridLines {
+        let lines = compact ? [-12.0, 0.0, 12.0] : Self.dbGridLines
+
+        for db in lines {
             let y = yPosition(forDB: db, in: plotRect)
             var path = Path()
             path.move(to: CGPoint(x: plotRect.minX, y: y))
@@ -193,15 +205,15 @@ public struct FrequencyResponseGraph: View {
             let isZero = db == 0
             context.stroke(
                 path,
-                with: .color(isZero ? Color.white.opacity(0.24) : CrimsonTheme.hairline),
-                lineWidth: isZero ? 0.9 : 0.5
+                with: .color(isZero ? NothingTheme.hairlineStrong : NothingTheme.hairline),
+                style: isZero ? StrokeStyle(lineWidth: 0.9, dash: [3, 3]) : StrokeStyle(lineWidth: 0.5)
             )
 
             if db == 18 || db == 0 || db == -18 || db == 12 || db == -12 {
                 let label = db > 0 ? "+\(Int(db))" : "\(Int(db))"
                 let text = Text(label)
-                    .font(.system(size: 8.5, weight: isZero ? .bold : .medium, design: .monospaced))
-                    .foregroundColor(isZero ? Color.white.opacity(0.58) : Color.white.opacity(0.32))
+                    .font(.system(size: 8, weight: isZero ? .bold : .medium, design: .monospaced))
+                    .foregroundColor(isZero ? NothingTheme.inkMuted : NothingTheme.inkSubtle)
                 context.draw(
                     text,
                     at: CGPoint(x: plotRect.minX - 4, y: y),
@@ -210,28 +222,30 @@ public struct FrequencyResponseGraph: View {
             }
         }
 
-        // Vertical logarithmic frequency lines
-        for tick in Self.freqGridLines {
+        let freqTicks: [(hz: Double, label: String)] = compact
+            ? [(20, "20"), (100, "100"), (1000, "1k"), (10000, "10k"), (20000, "20k")]
+            : Self.freqGridLines
+
+        for tick in freqTicks {
             let x = xPosition(forFrequency: tick.hz, in: plotRect)
             var path = Path()
             path.move(to: CGPoint(x: x, y: plotRect.minY))
             path.addLine(to: CGPoint(x: x, y: plotRect.maxY))
 
-            let isMajor = tick.hz == 100 || tick.hz == 1000 || tick.hz == 10000
             context.stroke(
                 path,
-                with: .color(isMajor ? Color.white.opacity(0.14) : CrimsonTheme.hairline),
+                with: .color(NothingTheme.hairline),
                 lineWidth: 0.5
             )
 
             let anchor: UnitPoint = tick.hz == 20 ? .leading : (tick.hz == 20000 ? .trailing : .center)
             let labelX: CGFloat = tick.hz == 20 ? max(x, plotRect.minX) : (tick.hz == 20000 ? min(x, plotRect.maxX) : x)
             let text = Text(tick.label)
-                .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                .foregroundColor(Color.white.opacity(0.36))
+                .font(.system(size: 8, weight: .medium, design: .monospaced))
+                .foregroundColor(NothingTheme.inkSubtle)
             context.draw(
                 text,
-                at: CGPoint(x: labelX, y: plotRect.maxY + 10),
+                at: CGPoint(x: labelX, y: plotRect.maxY + 9),
                 anchor: anchor
             )
         }
@@ -248,13 +262,13 @@ public struct FrequencyResponseGraph: View {
 
         context.stroke(
             path,
-            with: .color(Color.white.opacity(0.34)),
+            with: .color(NothingTheme.inkMuted.opacity(0.6)),
             style: StrokeStyle(lineWidth: 0.8, dash: [4, 4])
         )
     }
 
     private func drawCurve(in context: inout GraphicsContext, plotRect: CGRect) {
-        let steps = max(Int(plotRect.width / 2), 140)
+        let steps = max(Int(plotRect.width / 2), 120)
         let logMin = log10(Self.minFreq)
         let logMax = log10(Self.maxFreq)
 
@@ -278,11 +292,10 @@ public struct FrequencyResponseGraph: View {
             }
         }
 
-        // Pure surgical crimson line with zero area shading beneath
         context.stroke(
             path,
-            with: .color(CrimsonTheme.crimson),
-            style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+            with: .color(NothingTheme.red),
+            style: StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round)
         )
     }
 
@@ -299,19 +312,18 @@ public struct FrequencyResponseGraph: View {
         var vPath = Path()
         vPath.move(to: CGPoint(x: x, y: plotRect.minY))
         vPath.addLine(to: CGPoint(x: x, y: plotRect.maxY))
-        context.stroke(vPath, with: .color(Color.white.opacity(0.20)), lineWidth: 0.6)
+        context.stroke(vPath, with: .color(NothingTheme.hairlineStrong), lineWidth: 0.6)
 
         var hPath = Path()
         hPath.move(to: CGPoint(x: plotRect.minX, y: y))
         hPath.addLine(to: CGPoint(x: plotRect.maxX, y: y))
-        context.stroke(hPath, with: .color(Color.white.opacity(0.20)), lineWidth: 0.6)
+        context.stroke(hPath, with: .color(NothingTheme.hairlineStrong), lineWidth: 0.6)
     }
 
     private func drawBandNodes(in context: inout GraphicsContext, plotRect: CGRect) {
         let visibleBands = Array(editableBands.prefix(APOParser.maxHardwareBands))
         let activeID = draggingBandID ?? selectedBandID
 
-        // Draw unselected nodes first so selected node renders on top
         for (index, band) in visibleBands.enumerated() where band.id != activeID {
             drawNode(band: band, number: index + 1, isSelected: false, in: &context, plotRect: plotRect)
         }
@@ -335,6 +347,20 @@ public struct FrequencyResponseGraph: View {
     ) {
         let x = xPosition(forFrequency: Double(band.frequency), in: plotRect)
         let y = yPosition(forDB: Double(band.gain), in: plotRect)
+
+        if !isInteractive {
+            let d: CGFloat = isSelected ? 8 : 6
+            let rect = CGRect(x: x - d / 2, y: y - d / 2, width: d, height: d)
+            let circle = Path(ellipseIn: rect)
+            context.fill(circle, with: .color(isSelected ? NothingTheme.red : NothingTheme.card))
+            context.stroke(
+                circle,
+                with: .color(band.isEnabled ? (isSelected ? NothingTheme.card : NothingTheme.ink) : NothingTheme.inkSubtle),
+                lineWidth: 1.4
+            )
+            return
+        }
+
         let diameter: CGFloat = isSelected ? 20 : 16
         let nodeRect = CGRect(
             x: x - diameter / 2,
@@ -345,20 +371,20 @@ public struct FrequencyResponseGraph: View {
         let circle = Path(ellipseIn: nodeRect)
 
         if isSelected {
-            context.fill(circle, with: .color(band.isEnabled ? CrimsonTheme.crimson : Color(white: 0.22)))
-            context.stroke(circle, with: .color(Color.white), lineWidth: 1.5)
+            context.fill(circle, with: .color(band.isEnabled ? NothingTheme.red : NothingTheme.inkSubtle))
+            context.stroke(circle, with: .color(NothingTheme.ink), lineWidth: 1.4)
         } else {
-            context.fill(circle, with: .color(Color.black))
+            context.fill(circle, with: .color(NothingTheme.card))
             context.stroke(
                 circle,
-                with: .color(band.isEnabled ? Color.white.opacity(0.88) : Color.white.opacity(0.32)),
+                with: .color(band.isEnabled ? NothingTheme.ink : NothingTheme.inkSubtle),
                 lineWidth: 1.2
             )
         }
 
         let label = Text("\(number)")
             .font(.system(size: isSelected ? 9.5 : 8.5, weight: .bold, design: .monospaced))
-            .foregroundColor(band.isEnabled || isSelected ? Color.white : Color.white.opacity(0.45))
+            .foregroundColor(isSelected ? Color.white : (band.isEnabled ? NothingTheme.ink : NothingTheme.inkSubtle))
         context.draw(label, at: CGPoint(x: x, y: y), anchor: .center)
     }
 

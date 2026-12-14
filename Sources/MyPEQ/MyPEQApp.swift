@@ -15,8 +15,7 @@ public struct MyPEQApp: App {
     public var body: some Scene {
         WindowGroup {
             ContentView()
-                .preferredColorScheme(.dark)
-                .tint(CrimsonTheme.crimson)
+                .tint(NothingTheme.red)
                 .onAppear {
                     audioEngine.apply(profile: profileStore.combinedActiveProfile)
                     audioEngine.start()

@@ -1,8 +1,16 @@
 //  ContentView.swift
-//  Crimson Canvas OLED black UI with native iOS 27 Liquid Glass floating controls.
+//  Concept B: Nothing Bento Tabs — modular read-only bento deck with explicit drill-in editing.
 
 import SwiftUI
 import UniformTypeIdentifiers
+
+private enum NothingTab: String, CaseIterable, Identifiable {
+    case deck = "DECK"
+    case profiles = "PROFILES"
+    case tuner = "TUNER"
+
+    var id: String { rawValue }
+}
 
 private struct FilterEditorTarget: Identifiable {
     let id = UUID()
@@ -17,6 +25,9 @@ public struct ContentView: View {
     @ObservedObject private var profileStore = ProfileStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @AppStorage("cz.lubos.mypeq.appearanceMode") private var appearanceMode: Int = 0
+
+    @State private var activeTab: NothingTab = .deck
     @State private var selectedBandID: UUID?
 
     @State private var isFileImporterPresented = false
@@ -37,6 +48,22 @@ public struct ContentView: View {
 
     private var importContentTypes: [UTType] {
         [.plainText, .text, .item]
+    }
+
+    private var resolvedColorScheme: ColorScheme? {
+        switch appearanceMode {
+        case 1: return .light
+        case 2: return .dark
+        default: return nil
+        }
+    }
+
+    private var appearanceIconName: String {
+        switch appearanceMode {
+        case 1: return "sun.max.fill"
+        case 2: return "moon.fill"
+        default: return "circle.lefthalf.filled"
+        }
     }
 
     private var editingProfile: EQProfile? {
@@ -105,8 +132,8 @@ public struct ContentView: View {
 
     public var body: some View {
         mainStage
-            .preferredColorScheme(.dark)
-            .tint(CrimsonTheme.crimson)
+            .preferredColorScheme(resolvedColorScheme)
+            .tint(NothingTheme.red)
             .onAppear {
                 syncSelectedBand()
             }
@@ -178,29 +205,40 @@ public struct ContentView: View {
     }
 
     private var mainStage: some View {
-        ZStack {
+        ZStack(alignment: .bottom) {
             LiquidGlassBackground()
 
-            VStack(spacing: 10) {
-                topStatusBar
-                    .padding(.horizontal, 14)
-                    .padding(.top, 6)
+            VStack(spacing: 0) {
+                nothingHeader
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
 
-                warningBannerIfNeeded
-                    .padding(.horizontal, 14)
-
-                graphStage
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.horizontal, 6)
-
-                profileIconStrip
-
-                if let editingProfile {
-                    hardwareConsole(for: editingProfile)
-                        .padding(.horizontal, 14)
+                if audioEngine.isLoopbackDetected {
+                    loopbackWarningBanner
+                        .padding(.horizontal, 16)
                         .padding(.bottom, 10)
                 }
+
+                ScrollView(showsIndicators: false) {
+                    Group {
+                        switch activeTab {
+                        case .deck:
+                            deckTabView
+                        case .profiles:
+                            profilesTabView
+                        case .tuner:
+                            tunerTabView
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 92)
+                }
             }
+
+            bottomTabDock
+                .padding(.horizontal, 24)
+                .padding(.bottom, 10)
         }
     }
 
@@ -209,346 +247,581 @@ public struct ContentView: View {
         profileStore.lastErrorMessage = nil
     }
 
-    // MARK: - Top Floating Native Liquid Glass Bar
+    // MARK: - Header
 
-    private var topStatusBar: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                statusCapsule
+    private var nothingHeader: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                NothingDotLogo()
 
-                Spacer(minLength: 4)
-
-                // Eco mode circle
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                        audioEngine.isEcoModeEnabled.toggle()
-                    }
-                } label: {
-                    Image(systemName: audioEngine.isEcoModeEnabled ? "leaf.fill" : "leaf")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(audioEngine.isEcoModeEnabled ? CrimsonTheme.textPrimary : CrimsonTheme.textSecondary)
-                        .frame(width: 38, height: 38)
-                }
-                .nativeGlassCircle(tint: audioEngine.isEcoModeEnabled ? Color.white.opacity(0.22) : nil, interactive: true)
-                .accessibilityLabel("Eco Mode")
-                .accessibilityValue(audioEngine.isEcoModeEnabled ? "On" : "Off")
-
-                // Auto-switch circle
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                        profileStore.isAutoSwitchEnabled.toggle()
-                    }
-                } label: {
-                    Image(systemName: "antenna.radiowaves.left.and.right")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(profileStore.isAutoSwitchEnabled ? CrimsonTheme.textPrimary : CrimsonTheme.textSecondary)
-                        .frame(width: 38, height: 38)
-                }
-                .nativeGlassCircle(tint: profileStore.isAutoSwitchEnabled ? Color.white.opacity(0.22) : nil, interactive: true)
-                .accessibilityLabel("Auto Switch Profiles")
-                .accessibilityValue(profileStore.isAutoSwitchEnabled ? "On" : "Off")
-
-                // Master Power circle
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                        audioEngine.isMasterEnabled.toggle()
-                    }
-                } label: {
-                    Image(systemName: "power")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(audioEngine.isMasterEnabled ? Color.white : CrimsonTheme.textSecondary)
-                        .frame(width: 38, height: 38)
-                }
-                .nativeGlassCircle(tint: audioEngine.isMasterEnabled ? CrimsonTheme.crimson : nil, interactive: true)
-                .accessibilityLabel("Master EQ Power")
-                .accessibilityValue(audioEngine.isMasterEnabled ? "On" : "Off")
-            }
-        }
-    }
-
-    private var statusCapsule: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(statusDotColor)
-                .frame(width: 7, height: 7)
-
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
-                    Text(statusHeadline)
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundStyle(CrimsonTheme.textPrimary)
-
-                    if !profileStore.activeProfileIDs.isEmpty {
-                        Text("• \(profileStore.activeProfileIDs.count) ON")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(CrimsonTheme.crimson)
-                    }
-                }
-
-                Text(audioEngine.outputRouteName.isEmpty ? "No Output Route" : audioEngine.outputRouteName)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(CrimsonTheme.textSecondary)
+                Text("\(routeDisplayName.uppercased()) • \(headerRateTag)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(NothingTheme.inkMuted)
                     .lineLimit(1)
             }
+
+            Spacer(minLength: 6)
+
+            // Tab / Lock state badge
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusDotColor)
+                    .frame(width: 6, height: 6)
+
+                Text(headerBadgeText)
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .tracking(0.5)
+                    .foregroundStyle(NothingTheme.inkMuted)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .nothingBentoCard(cornerRadius: 16)
+
+            // Theme toggle (System / Light / Dark)
+            Button {
+                appearanceMode = (appearanceMode + 1) % 3
+            } label: {
+                Image(systemName: appearanceIconName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(NothingTheme.ink)
+                    .frame(width: 32, height: 32)
+            }
+            .nothingBentoCard(cornerRadius: 16)
+            .accessibilityLabel("Cycle Appearance Mode")
         }
-        .padding(.horizontal, 12)
-        .frame(height: 38)
-        .nativeGlassCapsule(interactive: false)
     }
 
-    private var statusDotColor: Color {
-        if !audioEngine.isMasterEnabled {
-            return CrimsonTheme.textTertiary
-        }
-        if audioEngine.isStreamingAudio {
-            return CrimsonTheme.crimson
-        }
-        if audioEngine.isEcoStandby || audioEngine.isIdleHibernating {
-            return Color.white.opacity(0.45)
-        }
-        return Color.white
+    private var routeDisplayName: String {
+        audioEngine.outputRouteName.isEmpty ? "System Output" : audioEngine.outputRouteName
     }
 
-    private var statusHeadline: String {
+    private var headerRateTag: String {
         if !audioEngine.isMasterEnabled {
             return "BYPASS"
         }
         if audioEngine.isStreamingAudio {
             let khz = audioEngine.sampleRate / 1000.0
-            let rateLabel = abs(khz.rounded() - khz) < 0.05 ? String(format: "%.0fk", khz) : String(format: "%.1fk", khz)
-            return "LIVE \(rateLabel)"
+            let rate = abs(khz.rounded() - khz) < 0.05
+                ? String(format: "%.0fkHz", khz)
+                : String(format: "%.1fkHz", khz)
+            return "LIVE \(rate)"
         }
         if audioEngine.isEcoStandby {
             return "ECO STANDBY"
         }
-        if audioEngine.isIdleHibernating {
-            return "IDLE"
-        }
-        if audioEngine.isReceiverListening || audioEngine.isEngineRunning {
-            return "READY"
-        }
-        return "OFFLINE"
+        return audioEngine.isHeadphoneConnected ? "LINKED" : "STANDBY"
     }
 
-    // MARK: - Loopback Warning Banner
+    private var statusDotColor: Color {
+        if !audioEngine.isMasterEnabled {
+            return NothingTheme.inkSubtle
+        }
+        return audioEngine.isStreamingAudio ? NothingTheme.red : NothingTheme.ink
+    }
 
-    @ViewBuilder
-    private var warningBannerIfNeeded: some View {
-        if audioEngine.isLoopbackDetected {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(CrimsonTheme.crimson)
-
-                Text("AirPlay loopback: select headphones in Control Center rather than MyPEQ.")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(CrimsonTheme.textPrimary)
-                    .lineLimit(2)
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(CrimsonTheme.crimsonSoft)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(CrimsonTheme.crimson.opacity(0.55), lineWidth: 0.8)
-            )
+    private var headerBadgeText: String {
+        switch activeTab {
+        case .deck: return "LOCKED"
+        case .profiles: return "PROFILES"
+        case .tuner: return "TUNER"
         }
     }
 
-    // MARK: - Center Graph Stage
+    private var loopbackWarningBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(NothingTheme.red)
 
-    private var graphStage: some View {
-        ZStack {
-            FrequencyResponseGraph(
-                profile: displayedGraphProfile,
-                sampleRate: audioEngine.sampleRate,
-                editableBands: editingProfile?.bands ?? [],
-                selectedBandID: selectedBand?.id,
-                onSelectBand: { bandID in
-                    selectedBandID = bandID
-                },
-                onDragBand: { bandID, freq, gain, isFinal in
-                    guard let profile = editingProfile,
-                          let existing = profile.bands.first(where: { $0.id == bandID }) else {
-                        return
+            Text("AirPlay loopback: select your headphones in Control Center rather than MyPEQ.")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(NothingTheme.ink)
+                .lineLimit(2)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .nothingBentoCard(cornerRadius: 16, isHighlighted: true)
+    }
+
+    // MARK: - Tab 1: DECK (100% Read-Only Bento Dashboard)
+
+    private var deckTabView: some View {
+        let twoCols = [
+            GridItem(.flexible(), spacing: 10),
+            GridItem(.flexible(), spacing: 10)
+        ]
+
+        return VStack(spacing: 10) {
+            if profileStore.profiles.isEmpty {
+                emptyProfilesCard
+            } else {
+                // Hero Read-Only Equalizer Preview Card -> requires tap (meziklik) to jump to TUNER
+                Button {
+                    switchTab(to: .tuner)
+                } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("ACTIVE CURVE • READ-ONLY")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .tracking(0.7)
+                                .foregroundStyle(NothingTheme.inkMuted)
+
+                            Spacer()
+
+                            HStack(spacing: 4) {
+                                Text("TUNE")
+                                Image(systemName: "arrow.up.right")
+                            }
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(NothingTheme.ink)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(NothingTheme.well))
+                        }
+
+                        FrequencyResponseGraph(
+                            profile: displayedGraphProfile,
+                            sampleRate: audioEngine.sampleRate,
+                            editableBands: editingProfile?.bands ?? [],
+                            selectedBandID: selectedBand?.id,
+                            isInteractive: false,
+                            compact: true
+                        )
+                        .frame(height: 148)
+
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(displayedGraphProfile.name)
+                                .font(.system(size: 16, weight: .bold, design: .monospaced))
+                                .foregroundStyle(NothingTheme.ink)
+                                .lineLimit(1)
+
+                            Spacer()
+
+                            Text(String(format: "PRE %+.1f dB • %d BANDS", displayedGraphProfile.preampDB, displayedGraphProfile.enabledBandCount))
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(NothingTheme.inkMuted)
+                        }
                     }
-                    let updated = EQBand(
-                        id: existing.id,
-                        frequency: freq,
-                        gain: gain,
-                        q: existing.q,
-                        type: existing.type,
-                        isEnabled: existing.isEnabled
-                    )
-                    profileStore.updateBand(in: profile.id, band: updated, persist: isFinal)
+                    .padding(14)
+                    .nothingBentoCard(cornerRadius: 24)
                 }
-            )
+                .buttonStyle(.plain)
+            }
+
+            // 2x2 Bento Widget Grid
+            LazyVGrid(columns: twoCols, spacing: 10) {
+                // Tile 1: MASTER EQ
+                Button {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
+                        audioEngine.isMasterEnabled.toggle()
+                    }
+                } label: {
+                    bentoSquareWidget(
+                        label: "MASTER EQ",
+                        value: audioEngine.isMasterEnabled ? "ACTIVE" : "BYPASS",
+                        subtitle: masterSubtitle,
+                        isActiveDot: audioEngine.isMasterEnabled,
+                        isHighlighted: audioEngine.isMasterEnabled
+                    )
+                }
+                .buttonStyle(.plain)
+
+                // Tile 2: ECO POWER
+                Button {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
+                        audioEngine.isEcoModeEnabled.toggle()
+                    }
+                } label: {
+                    bentoSquareWidget(
+                        label: "POWER",
+                        value: audioEngine.isEcoModeEnabled ? "ECO ON" : "ECO OFF",
+                        subtitle: audioEngine.isEcoStandby ? "STANDBY SLEEP" : "30S AUTO SLEEP",
+                        isActiveDot: audioEngine.isEcoModeEnabled,
+                        isHighlighted: false
+                    )
+                }
+                .buttonStyle(.plain)
+
+                // Tile 3: ROUTE MATCH
+                Button {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
+                        profileStore.isAutoSwitchEnabled.toggle()
+                    }
+                } label: {
+                    bentoSquareWidget(
+                        label: "ROUTE MATCH",
+                        value: profileStore.isAutoSwitchEnabled ? "AUTO" : "MANUAL",
+                        subtitle: audioEngine.isHeadphoneConnected ? "DEVICE LINKED" : "KEYWORD RULE",
+                        isActiveDot: profileStore.isAutoSwitchEnabled,
+                        isHighlighted: false
+                    )
+                }
+                .buttonStyle(.plain)
+
+                // Tile 4: PREAMP (Read-only drill-in to TUNER)
+                Button {
+                    switchTab(to: .tuner)
+                } label: {
+                    bentoDrillWidget(
+                        label: "PREAMP",
+                        value: String(format: "%+.1f dB", editingProfile?.preampDB ?? 0.0),
+                        subtitle: "TAP TO ADJUST"
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Active Stack Summary Rectangle -> taps into PROFILES
+            Button {
+                switchTab(to: .profiles)
+            } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("ACTIVE STACK • \(profileStore.activeProfileIDs.count) ON")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .tracking(0.6)
+                            .foregroundStyle(NothingTheme.inkMuted)
+
+                        Spacer()
+
+                        HStack(spacing: 4) {
+                            Text("PROFILES")
+                            Image(systemName: "arrow.up.right")
+                        }
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(NothingTheme.ink)
+                    }
+
+                    if profileStore.activeProfiles.isEmpty {
+                        Text("No profiles active — tap to enable or import")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(NothingTheme.inkMuted)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(profileStore.activeProfiles) { profile in
+                                    HStack(spacing: 5) {
+                                        Circle()
+                                            .fill(NothingTheme.red)
+                                            .frame(width: 5, height: 5)
+                                        Text(profile.name)
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(NothingTheme.ink)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(NothingTheme.well))
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+                .nothingBentoCard(cornerRadius: 20)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var masterSubtitle: String {
+        if !audioEngine.isMasterEnabled {
+            return "EQ BYPASSED"
+        }
+        if audioEngine.isStreamingAudio {
+            return String(format: "%.0f KHZ FLOAT", audioEngine.sampleRate / 1000.0)
+        }
+        return audioEngine.isEcoStandby ? "ECO SLEEPING" : "LISTENING"
+    }
+
+    private func bentoSquareWidget(
+        label: String,
+        value: String,
+        subtitle: String,
+        isActiveDot: Bool,
+        isHighlighted: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(label)
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(NothingTheme.inkMuted)
+                Spacer()
+                Circle()
+                    .fill(isActiveDot ? NothingTheme.red : NothingTheme.inkSubtle)
+                    .frame(width: 7, height: 7)
+            }
+
+            Spacer(minLength: 18)
+
+            Text(value)
+                .font(.system(size: 19, weight: .bold, design: .monospaced))
+                .foregroundStyle(NothingTheme.ink)
+                .lineLimit(1)
+
+            Text(subtitle)
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(NothingTheme.inkMuted)
+                .padding(.top, 2)
+                .lineLimit(1)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 110, alignment: .leading)
+        .nothingBentoCard(cornerRadius: 22, isHighlighted: isHighlighted)
+    }
+
+    private func bentoDrillWidget(
+        label: String,
+        value: String,
+        subtitle: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(label)
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(NothingTheme.inkMuted)
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(NothingTheme.inkMuted)
+            }
+
+            Spacer(minLength: 18)
+
+            Text(value)
+                .font(.system(size: 19, weight: .bold, design: .monospaced))
+                .foregroundStyle(NothingTheme.ink)
+                .lineLimit(1)
+
+            Text(subtitle)
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(NothingTheme.inkMuted)
+                .padding(.top, 2)
+                .lineLimit(1)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 110, alignment: .leading)
+        .nothingBentoCard(cornerRadius: 22)
+    }
+
+    private var emptyProfilesCard: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "waveform.path.ecg")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(NothingTheme.red)
+
+            Text("NO EQ PROFILES")
+                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                .foregroundStyle(NothingTheme.ink)
+
+            Text("Import an EqualizerAPO .txt preset or create a custom profile.")
+                .font(.system(size: 12))
+                .foregroundStyle(NothingTheme.inkMuted)
+                .multilineTextAlignment(.center)
+
+            HStack(spacing: 8) {
+                Button {
+                    pendingReplaceProfileID = nil
+                    isFileImporterPresented = true
+                } label: {
+                    Text("+ IMPORT .TXT")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(NothingTheme.invertedInk)
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                        .background(Capsule().fill(NothingTheme.ink))
+                }
+
+                Button {
+                    newCustomNameDraft = ""
+                    isNewCustomAlertPresented = true
+                } label: {
+                    Text("+ CUSTOM")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(NothingTheme.ink)
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                        .background(Capsule().fill(NothingTheme.well))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(18)
+        .nothingBentoCard(cornerRadius: 24)
+    }
+
+    // MARK: - Tab 2: PROFILES (Modular Nothing Bento Cards)
+
+    private var profilesTabView: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text("HEADPHONE PROFILES")
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundStyle(NothingTheme.inkMuted)
+                Spacer()
+                Text("\(profileStore.profiles.count) TOTAL")
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(NothingTheme.inkMuted)
+            }
+            .padding(.horizontal, 2)
 
             if profileStore.profiles.isEmpty {
-                emptyProfilesOverlay
-            }
-        }
-    }
-
-    private var emptyProfilesOverlay: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "waveform.path.ecg")
-                .font(.system(size: 28, weight: .light))
-                .foregroundStyle(CrimsonTheme.crimson)
-
-            VStack(spacing: 4) {
-                Text("NO EQ PROFILES")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .tracking(1.0)
-                    .foregroundStyle(CrimsonTheme.textPrimary)
-
-                Text("Import an EqualizerAPO .txt preset or build a custom curve.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(CrimsonTheme.textSecondary)
-                    .multilineTextAlignment(.center)
-            }
-
-            GlassEffectContainer(spacing: 10) {
-                HStack(spacing: 10) {
-                    Button {
-                        pendingReplaceProfileID = nil
-                        isFileImporterPresented = true
-                    } label: {
-                        Label("Import .txt", systemImage: "doc.badge.plus")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 14)
-                            .frame(height: 36)
-                    }
-                    .nativeGlassCapsule(tint: CrimsonTheme.crimson, interactive: true)
-
-                    Button {
-                        newCustomNameDraft = ""
-                        isNewCustomAlertPresented = true
-                    } label: {
-                        Label("Custom", systemImage: "slider.horizontal.3")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(CrimsonTheme.textPrimary)
-                            .padding(.horizontal, 14)
-                            .frame(height: 36)
-                    }
-                    .nativeGlassCapsule(interactive: true)
+                emptyProfilesCard
+            } else {
+                ForEach(profileStore.profiles) { profile in
+                    profileBentoCard(for: profile)
                 }
             }
-        }
-        .padding(20)
-        .nativeGlassPanel(cornerRadius: 22, interactive: false)
-        .padding(.horizontal, 28)
-    }
 
-    // MARK: - Horizontal Native Liquid Glass Profile Strip
-
-    private var profileIconStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    ForEach(profileStore.profiles) { profile in
-                        profileChip(for: profile)
+            HStack(spacing: 10) {
+                Button {
+                    pendingReplaceProfileID = nil
+                    isFileImporterPresented = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.badge.plus")
+                        Text("IMPORT .TXT")
                     }
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(NothingTheme.ink)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .nothingBentoCard(cornerRadius: 18)
+                }
+                .buttonStyle(.plain)
 
-                    Menu {
-                        Button {
-                            pendingReplaceProfileID = nil
-                            isFileImporterPresented = true
-                        } label: {
-                            Label("Import .txt File", systemImage: "doc.badge.plus")
-                        }
-
-                        Button {
-                            newCustomNameDraft = ""
-                            isNewCustomAlertPresented = true
-                        } label: {
-                            Label("New Custom Slot", systemImage: "slider.horizontal.3")
-                        }
-                    } label: {
+                Button {
+                    newCustomNameDraft = ""
+                    isNewCustomAlertPresented = true
+                } label: {
+                    HStack(spacing: 6) {
                         Image(systemName: "plus")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(CrimsonTheme.textPrimary)
-                            .frame(width: 36, height: 36)
+                        Text("NEW CUSTOM")
                     }
-                    .nativeGlassCircle(interactive: true)
-                    .accessibilityLabel("Add EQ Profile")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(NothingTheme.invertedInk)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(NothingTheme.ink)
+                    )
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 2)
+                .buttonStyle(.plain)
             }
+            .padding(.top, 4)
         }
     }
 
-    private func profileChip(for profile: EQProfile) -> some View {
+    private func profileBentoCard(for profile: EQProfile) -> some View {
         let isActive = profileStore.isProfileActive(profile.id)
-        let isEditing = editingProfile?.id == profile.id
-        let isAutoLinked = profileStore.effectiveAutoMatchLabel(for: profile) != nil
+        let autoLabel = profileStore.effectiveAutoMatchLabel(for: profile)
+        let statusLabel = isActive
+            ? (profileStore.activeProfileIDs.count > 1 ? "STACKED" : "ACTIVE")
+            : "OFF"
 
-        let tint: Color? = {
-            if isActive && isEditing {
-                return CrimsonTheme.crimson
-            }
-            if isActive {
-                return Color.white.opacity(0.24)
-            }
-            if isEditing {
-                return Color.white.opacity(0.12)
-            }
-            return nil
-        }()
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
+                        profileStore.toggleProfileActive(id: profile.id)
+                        profileStore.selectProfileForEditing(id: profile.id)
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: deviceIconName(for: profile))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(isActive ? NothingTheme.red : NothingTheme.inkMuted)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(NothingTheme.well))
 
-        return Button {
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                profileStore.toggleProfileActive(id: profile.id)
-                profileStore.selectProfileForEditing(id: profile.id)
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: deviceIconName(for: profile))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isActive ? Color.white : CrimsonTheme.textSecondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(profile.name)
+                                    .font(.system(size: 15, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(NothingTheme.ink)
+                                    .lineLimit(1)
 
-                Text(profile.name)
-                    .font(.system(size: 12, weight: isActive || isEditing ? .bold : .medium))
-                    .foregroundStyle(isActive || isEditing ? CrimsonTheme.textPrimary : CrimsonTheme.textSecondary)
-                    .lineLimit(1)
+                                Circle()
+                                    .fill(isActive ? NothingTheme.red : NothingTheme.inkSubtle)
+                                    .frame(width: 6, height: 6)
+                            }
 
-                if isAutoLinked {
-                    Circle()
-                        .fill(isActive ? Color.white : CrimsonTheme.crimson)
-                        .frame(width: 5, height: 5)
+                            Text(profileSubtitle(for: profile, autoLabel: autoLabel))
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(NothingTheme.inkMuted)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                // Explicit drill-in button to TUNER
+                Button {
+                    profileStore.selectProfileForEditing(id: profile.id)
+                    switchTab(to: .tuner)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("TUNE")
+                        Image(systemName: "arrow.up.right")
+                    }
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(NothingTheme.ink)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(Capsule().fill(NothingTheme.well))
+                }
+                .buttonStyle(.plain)
+
+                Menu {
+                    slotMenuActions(for: profile)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(NothingTheme.inkMuted)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(NothingTheme.well))
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 36)
-            .overlay(alignment: .bottom) {
-                if isEditing && !isActive {
-                    Capsule()
-                        .fill(CrimsonTheme.crimson)
-                        .frame(width: 16, height: 2)
-                        .padding(.bottom, 3)
-                }
+
+            HStack {
+                Text(statusLabel)
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(isActive ? NothingTheme.red : NothingTheme.inkMuted)
+
+                Spacer()
+
+                Text(String(format: "PRE %+.1f dB", profile.preampDB))
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(NothingTheme.inkMuted)
             }
         }
-        .nativeGlassCapsule(tint: tint, interactive: true)
+        .padding(14)
+        .nothingBentoCard(cornerRadius: 20, isHighlighted: isActive)
         .contextMenu {
             slotMenuActions(for: profile)
         }
-        .accessibilityLabel("\(profile.name), \(isActive ? "active" : "inactive")")
+    }
+
+    private func profileSubtitle(for profile: EQProfile, autoLabel: String?) -> String {
+        if let autoLabel {
+            return "\(profile.bands.count) BANDS • AUTO: \(autoLabel.uppercased())"
+        }
+        return "\(profile.bands.count) BANDS"
     }
 
     @ViewBuilder
     private func slotMenuActions(for profile: EQProfile) -> some View {
         Button {
             profileStore.selectProfileForEditing(id: profile.id)
+            switchTab(to: .tuner)
         } label: {
-            Label("Inspect / Edit Curve", systemImage: "waveform")
+            Label("Open in Tuner", systemImage: "slider.horizontal.3")
         }
 
         Button {
@@ -614,273 +887,295 @@ public struct ContentView: View {
         }
     }
 
-    // MARK: - Bottom Native Liquid Glass Hardware Console
+    // MARK: - Tab 3: TUNER (Safe Explicit Meziklik Editor)
 
-    private func hardwareConsole(for profile: EQProfile) -> some View {
-        let visibleBands = Array(profile.bands.prefix(APOParser.maxHardwareBands))
-        let activeBand = selectedBand
-
-        return VStack(spacing: 10) {
-            // Band selector row + Add / Inspector
-            GlassEffectContainer(spacing: 6) {
-                HStack(spacing: 6) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(Array(visibleBands.enumerated()), id: \.element.id) { index, band in
-                                let isSelected = band.id == activeBand?.id
-                                Button {
-                                    selectedBandID = band.id
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Circle()
-                                            .fill(band.isEnabled ? (isSelected ? Color.white : CrimsonTheme.crimson) : CrimsonTheme.textTertiary)
-                                            .frame(width: 5, height: 5)
-
-                                        Text("\(index + 1)")
-                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(isSelected ? Color.white : (band.isEnabled ? CrimsonTheme.textPrimary : CrimsonTheme.textTertiary))
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 30)
+    private var tunerTabView: some View {
+        VStack(spacing: 10) {
+            if let profile = editingProfile {
+                // Top selector + Add Band button
+                HStack(spacing: 8) {
+                    Menu {
+                        ForEach(profileStore.profiles) { candidate in
+                            Button {
+                                profileStore.selectProfileForEditing(id: candidate.id)
+                            } label: {
+                                if candidate.id == profile.id {
+                                    Label(candidate.name, systemImage: "checkmark")
+                                } else {
+                                    Text(candidate.name)
                                 }
-                                .nativeGlassCapsule(tint: isSelected ? CrimsonTheme.crimson : nil, interactive: true)
                             }
                         }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(profileStore.isProfileActive(profile.id) ? NothingTheme.red : NothingTheme.inkSubtle)
+                                .frame(width: 6, height: 6)
+                            Text(profile.name.uppercased())
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(NothingTheme.ink)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(NothingTheme.inkMuted)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .nothingBentoCard(cornerRadius: 18)
                     }
+
+                    Spacer()
 
                     Button {
                         presentNewFilterSheet(for: profile)
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(profile.bands.count < APOParser.maxHardwareBands ? CrimsonTheme.textPrimary : CrimsonTheme.textTertiary)
-                            .frame(width: 30, height: 30)
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus")
+                            Text("ADD BAND")
+                        }
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(NothingTheme.invertedInk)
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .background(Capsule().fill(NothingTheme.ink))
                     }
                     .disabled(profile.bands.count >= APOParser.maxHardwareBands)
-                    .nativeGlassCircle(interactive: true)
-                    .accessibilityLabel("Add Filter Band")
+                    .opacity(profile.bands.count >= APOParser.maxHardwareBands ? 0.4 : 1.0)
+                }
 
-                    if let activeBand {
-                        Button {
-                            filterEditorTarget = FilterEditorTarget(
-                                profileID: profile.id,
-                                profileName: profile.name,
-                                existingBand: activeBand,
-                                initialBand: activeBand
-                            )
-                        } label: {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(CrimsonTheme.textPrimary)
-                                .frame(width: 30, height: 30)
-                        }
-                        .nativeGlassCircle(interactive: true)
-                        .accessibilityLabel("Open Full Band Editor")
+                // Read-only live curve card (prevents accidental touches while scrolling)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("CURVE PREVIEW • TAP BAND BELOW TO EDIT")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(NothingTheme.inkMuted)
+                        Spacer()
+                        Text("\(profile.enabledBandCount) ON")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(NothingTheme.red)
                     }
-                }
-            }
 
-            // Main recessed hardware deck
-            HStack(spacing: 12) {
-                PreampDialView(preampDB: profile.preampDB) { newDB, isFinal in
-                    profileStore.setPreamp(for: profile.id, db: newDB, persist: isFinal)
+                    FrequencyResponseGraph(
+                        profile: profile,
+                        sampleRate: audioEngine.sampleRate,
+                        editableBands: profile.bands,
+                        selectedBandID: selectedBand?.id,
+                        isInteractive: false,
+                        compact: true
+                    )
+                    .frame(height: 132)
                 }
+                .padding(14)
+                .nothingBentoCard(cornerRadius: 22)
 
-                if let activeBand {
-                    selectedBandControls(band: activeBand, in: profile)
-                } else {
+                // Explicit discrete Preamp Stepper Rectangle
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("PROFILE PREAMP")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(NothingTheme.inkMuted)
+                        Text(String(format: "%+.1f dB", profile.preampDB))
+                            .font(.system(size: 18, weight: .bold, design: .monospaced))
+                            .foregroundStyle(abs(profile.preampDB) > 0.05 ? NothingTheme.red : NothingTheme.ink)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 6) {
+                        Button {
+                            profileStore.stepPreamp(for: profile.id, by: -0.5)
+                        } label: {
+                            Text("-0.5")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(NothingTheme.ink)
+                                .padding(.horizontal, 10)
+                                .frame(height: 34)
+                                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(NothingTheme.well))
+                        }
+
+                        Button {
+                            profileStore.setPreamp(for: profile.id, db: 0.0, persist: true)
+                        } label: {
+                            Text("0")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(NothingTheme.inkMuted)
+                                .padding(.horizontal, 10)
+                                .frame(height: 34)
+                                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(NothingTheme.well))
+                        }
+
+                        Button {
+                            profileStore.stepPreamp(for: profile.id, by: 0.5)
+                        } label: {
+                            Text("+0.5")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(NothingTheme.ink)
+                                .padding(.horizontal, 10)
+                                .frame(height: 34)
+                                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(NothingTheme.well))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(14)
+                .nothingBentoCard(cornerRadius: 20)
+
+                // Discrete Filter Band Rectangles (Tap -> opens FilterEditorSheet)
+                HStack {
+                    Text("FILTER BANDS (\(profile.bands.count)/\(APOParser.maxHardwareBands))")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .tracking(0.6)
+                        .foregroundStyle(NothingTheme.inkMuted)
+                    Spacer()
+                    Text("TAP RECTANGLE TO EDIT")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(NothingTheme.inkSubtle)
+                }
+                .padding(.horizontal, 2)
+                .padding(.top, 2)
+
+                let visibleBands = Array(profile.bands.prefix(APOParser.maxHardwareBands))
+                if visibleBands.isEmpty {
                     VStack(spacing: 8) {
                         Text("NO FILTER BANDS")
-                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                            .tracking(0.8)
-                            .foregroundStyle(CrimsonTheme.textTertiary)
-
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundStyle(NothingTheme.inkMuted)
                         Button {
                             presentNewFilterSheet(for: profile)
                         } label: {
-                            Label("Add Filter", systemImage: "plus")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Color.white)
+                            Text("+ ADD FIRST BAND")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(NothingTheme.invertedInk)
                                 .padding(.horizontal, 14)
                                 .frame(height: 34)
+                                .background(Capsule().fill(NothingTheme.ink))
                         }
-                        .nativeGlassCapsule(tint: CrimsonTheme.crimson, interactive: true)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 82)
-                }
-            }
-        }
-        .padding(12)
-        .nativeGlassPanel(cornerRadius: 24, interactive: false)
-    }
-
-    private func selectedBandControls(band: EQBand, in profile: EQProfile) -> some View {
-        VStack(spacing: 8) {
-            // Shape selector icons + bypass + delete
-            HStack(spacing: 6) {
-                filterShapeButton(kind: .lowShelf, isSelected: band.type == .lsc || band.type == .ls) {
-                    updateBandType(band: band, in: profile, to: .lsc)
-                }
-
-                filterShapeButton(kind: .peaking, isSelected: band.type == .pk) {
-                    updateBandType(band: band, in: profile, to: .pk)
-                }
-
-                filterShapeButton(kind: .highShelf, isSelected: band.type == .hsc || band.type == .hs) {
-                    updateBandType(band: band, in: profile, to: .hsc)
-                }
-
-                Spacer(minLength: 4)
-
-                Button {
-                    profileStore.toggleBand(profileID: profile.id, bandID: band.id)
-                } label: {
-                    Text(band.isEnabled ? "ON" : "OFF")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(band.isEnabled ? Color.white : CrimsonTheme.textTertiary)
-                        .padding(.horizontal, 9)
-                        .frame(height: 28)
-                        .background(
-                            Capsule()
-                                .fill(band.isEnabled ? CrimsonTheme.crimson : CrimsonTheme.recessedWell)
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(band.isEnabled ? Color.clear : CrimsonTheme.hairline, lineWidth: 0.8)
-                        )
-                }
-                .accessibilityLabel("Toggle Band Power")
-
-                Button(role: .destructive) {
-                    profileStore.deleteBand(in: profile.id, bandID: band.id)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(CrimsonTheme.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .background(Circle().fill(CrimsonTheme.recessedWell))
-                        .overlay(Circle().strokeBorder(CrimsonTheme.hairline, lineWidth: 0.8))
-                }
-                .accessibilityLabel("Delete Selected Band")
-            }
-
-            // Two stark recessed hardware readout tiles
-            HStack(spacing: 8) {
-                // GAIN +/- 0.5 dB tile
-                HStack(spacing: 4) {
-                    Button {
-                        nudgeGain(band: band, in: profile, delta: -0.5)
-                    } label: {
-                        Image(systemName: "minus")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(CrimsonTheme.textPrimary)
-                            .frame(width: 26, height: 42)
-                    }
-
-                    Button {
-                        filterEditorTarget = FilterEditorTarget(
-                            profileID: profile.id,
-                            profileName: profile.name,
-                            existingBand: band,
-                            initialBand: band
-                        )
-                    } label: {
-                        VStack(spacing: 1) {
-                            Text("GAIN")
-                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(CrimsonTheme.textTertiary)
-
-                            Text(String(format: "%+.1f", band.gain))
-                                .font(.system(size: 13.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(band.isEnabled ? CrimsonTheme.crimson : CrimsonTheme.textSecondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-
-                    Button {
-                        nudgeGain(band: band, in: profile, delta: 0.5)
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(CrimsonTheme.textPrimary)
-                            .frame(width: 26, height: 42)
-                    }
-                }
-                .frame(height: 44)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(CrimsonTheme.recessedWell)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(CrimsonTheme.hairline, lineWidth: 0.8)
-                )
-
-                // FREQ / Q tile
-                Button {
-                    filterEditorTarget = FilterEditorTarget(
-                        profileID: profile.id,
-                        profileName: profile.name,
-                        existingBand: band,
-                        initialBand: band
-                    )
-                } label: {
-                    VStack(spacing: 1) {
-                        Text(formatFrequency(band.frequency))
-                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(CrimsonTheme.textPrimary)
-                            .lineLimit(1)
-
-                        Text(String(format: "Q %.2f", band.q))
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(CrimsonTheme.textSecondary)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(CrimsonTheme.recessedWell)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(CrimsonTheme.hairline, lineWidth: 0.8)
-                    )
+                    .padding(16)
+                    .nothingBentoCard(cornerRadius: 20)
+                } else {
+                    ForEach(Array(visibleBands.enumerated()), id: \.element.id) { index, band in
+                        bandRectangleRow(index: index, band: band, in: profile)
+                    }
                 }
+            } else {
+                emptyProfilesCard
             }
         }
     }
 
-    private enum FilterShapeGlyphKind {
-        case lowShelf
-        case peaking
-        case highShelf
+    private func bandRectangleRow(index: Int, band: EQBand, in profile: EQProfile) -> some View {
+        let isSelected = band.id == selectedBand?.id
+
+        return HStack(spacing: 10) {
+            Button {
+                selectedBandID = band.id
+                filterEditorTarget = FilterEditorTarget(
+                    profileID: profile.id,
+                    profileName: profile.name,
+                    existingBand: band,
+                    initialBand: band
+                )
+            } label: {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(band.isEnabled ? NothingTheme.red : NothingTheme.inkSubtle)
+                        .frame(width: 7, height: 7)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(String(format: "B%02d • %@ • %@", index + 1, band.type.shortLabel, formatFrequency(band.frequency).uppercased()))
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(NothingTheme.inkMuted)
+
+                        HStack(spacing: 8) {
+                            Text(String(format: "%+.1f dB", band.gain))
+                                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                                .foregroundStyle(band.isEnabled ? NothingTheme.ink : NothingTheme.inkMuted)
+
+                            Text(String(format: "Q %.2f", band.q))
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(NothingTheme.inkMuted)
+                        }
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 3) {
+                        Text("EDIT")
+                        Image(systemName: "arrow.up.right")
+                    }
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(NothingTheme.inkMuted)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                profileStore.toggleBand(profileID: profile.id, bandID: band.id)
+            } label: {
+                Text(band.isEnabled ? "ON" : "OFF")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(band.isEnabled ? Color.white : NothingTheme.inkMuted)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Capsule().fill(band.isEnabled ? NothingTheme.red : NothingTheme.well))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Toggle Band \(index + 1)")
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 11)
+        .nothingBentoCard(cornerRadius: 17, isHighlighted: isSelected && band.isEnabled)
     }
 
-    private func filterShapeButton(
-        kind: FilterShapeGlyphKind,
-        isSelected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            FilterShapeGlyph(kind: kind)
-                .stroke(
-                    isSelected ? CrimsonTheme.crimson : CrimsonTheme.textSecondary,
-                    style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round)
-                )
-                .frame(width: 22, height: 14)
-                .frame(width: 34, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isSelected ? CrimsonTheme.crimsonSoft : CrimsonTheme.recessedWell)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(isSelected ? CrimsonTheme.crimson.opacity(0.65) : CrimsonTheme.hairline, lineWidth: 0.8)
-                )
+    // MARK: - Floating Bottom Nothing Tab Pill
+
+    private var bottomTabDock: some View {
+        GlassEffectContainer(spacing: 4) {
+            HStack(spacing: 4) {
+                ForEach(NothingTab.allCases) { tab in
+                    let isSelected = activeTab == tab
+                    Button {
+                        switchTab(to: tab)
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isSelected {
+                                Circle()
+                                    .fill(NothingTheme.red)
+                                    .frame(width: 5, height: 5)
+                            }
+                            Text(tab.rawValue)
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                .tracking(0.6)
+                        }
+                        .foregroundStyle(isSelected ? NothingTheme.invertedInk : NothingTheme.inkMuted)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 40)
+                        .background(
+                            Capsule()
+                                .fill(isSelected ? NothingTheme.ink : Color.clear)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(4)
+            .nativeGlassCapsule(interactive: false)
         }
     }
 
     // MARK: - Helpers
+
+    private func switchTab(to tab: NothingTab) {
+        if reduceMotion {
+            activeTab = tab
+        } else {
+            withAnimation(.snappy(duration: 0.22)) {
+                activeTab = tab
+            }
+        }
+    }
 
     private func syncSelectedBand() {
         guard let profile = editingProfile else {
@@ -891,31 +1186,6 @@ public struct ContentView: View {
             return
         }
         selectedBandID = profile.bands.first?.id
-    }
-
-    private func updateBandType(band: EQBand, in profile: EQProfile, to newType: EQFilterType) {
-        let updated = EQBand(
-            id: band.id,
-            frequency: band.frequency,
-            gain: band.gain,
-            q: band.q,
-            type: newType,
-            isEnabled: band.isEnabled
-        )
-        profileStore.updateBand(in: profile.id, band: updated, persist: true)
-    }
-
-    private func nudgeGain(band: EQBand, in profile: EQProfile, delta: Float) {
-        let next = EQBand.clampGain(((band.gain + delta) * 10.0).rounded() / 10.0)
-        let updated = EQBand(
-            id: band.id,
-            frequency: band.frequency,
-            gain: next,
-            q: band.q,
-            type: band.type,
-            isEnabled: band.isEnabled
-        )
-        profileStore.updateBand(in: profile.id, band: updated, persist: true)
     }
 
     private func deviceIconName(for profile: EQProfile) -> String {
@@ -987,140 +1257,72 @@ public struct ContentView: View {
             errorAlertMessage = error.localizedDescription
         }
     }
-
-    // MARK: - Filter Vector Glyph Shape
-
-    private struct FilterShapeGlyph: Shape {
-        let kind: FilterShapeGlyphKind
-
-        func path(in rect: CGRect) -> Path {
-            var path = Path()
-            let w = rect.width
-            let h = rect.height
-            let midY = rect.midY
-
-            switch kind {
-            case .lowShelf:
-                path.move(to: CGPoint(x: rect.minX, y: rect.minY + h * 0.22))
-                path.addLine(to: CGPoint(x: rect.minX + w * 0.35, y: rect.minY + h * 0.22))
-                path.addCurve(
-                    to: CGPoint(x: rect.minX + w * 0.65, y: rect.minY + h * 0.78),
-                    control1: CGPoint(x: rect.minX + w * 0.48, y: rect.minY + h * 0.22),
-                    control2: CGPoint(x: rect.minX + w * 0.52, y: rect.minY + h * 0.78)
-                )
-                path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + h * 0.78))
-
-            case .peaking:
-                path.move(to: CGPoint(x: rect.minX, y: rect.minY + h * 0.78))
-                path.addCurve(
-                    to: CGPoint(x: rect.midX, y: rect.minY + h * 0.16),
-                    control1: CGPoint(x: rect.minX + w * 0.28, y: rect.minY + h * 0.78),
-                    control2: CGPoint(x: rect.minX + w * 0.34, y: rect.minY + h * 0.16)
-                )
-                path.addCurve(
-                    to: CGPoint(x: rect.maxX, y: rect.minY + h * 0.78),
-                    control1: CGPoint(x: rect.minX + w * 0.66, y: rect.minY + h * 0.16),
-                    control2: CGPoint(x: rect.minX + w * 0.72, y: rect.minY + h * 0.78)
-                )
-
-            case .highShelf:
-                path.move(to: CGPoint(x: rect.minX, y: rect.minY + h * 0.78))
-                path.addLine(to: CGPoint(x: rect.minX + w * 0.35, y: rect.minY + h * 0.78))
-                path.addCurve(
-                    to: CGPoint(x: rect.minX + w * 0.65, y: rect.minY + h * 0.22),
-                    control1: CGPoint(x: rect.minX + w * 0.48, y: rect.minY + h * 0.78),
-                    control2: CGPoint(x: rect.minX + w * 0.52, y: rect.minY + h * 0.22)
-                )
-                path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + h * 0.22))
-            }
-
-            _ = midY
-            return path
-        }
-    }
 }
 
-// MARK: - Stark Recessed Preamp Rotary Dial
+private struct ProfileAlertsModifier: ViewModifier {
+    @ObservedObject var profileStore: ProfileStore
+    @Binding var isNewCustomAlertPresented: Bool
+    @Binding var newCustomNameDraft: String
+    let isRenameAlertPresented: Binding<Bool>
+    @Binding var renamingProfile: EQProfile?
+    @Binding var renameDraft: String
+    let isKeywordAlertPresented: Binding<Bool>
+    @Binding var keywordEditingProfile: EQProfile?
+    @Binding var keywordDraft: String
+    let isDeleteAlertPresented: Binding<Bool>
+    @Binding var deletingProfile: EQProfile?
 
-private struct PreampDialView: View {
-    let preampDB: Float
-    let onChange: (Float, Bool) -> Void
-
-    @State private var dragStartPreamp: Float?
-
-    private var arcProgress: CGFloat {
-        let clamped = min(max(Double(preampDB), -18.0), 18.0)
-        return CGFloat((clamped + 18.0) / 36.0 * 0.75)
-    }
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(CrimsonTheme.recessedWell)
-
-            // 270 deg track rotated so 0.0 = bottom-left, 0.375 = top center (0 dB), 0.75 = bottom-right
-            Circle()
-                .inset(by: 6)
-                .trim(from: 0.0, to: 0.75)
-                .stroke(CrimsonTheme.hairlineStrong, style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
-                .rotationEffect(.degrees(135))
-
-            if abs(preampDB) > 0.05 {
-                let startTrim = min(CGFloat(0.375), arcProgress)
-                let endTrim = max(CGFloat(0.375), arcProgress)
-                Circle()
-                    .inset(by: 6)
-                    .trim(from: startTrim, to: endTrim)
-                    .stroke(CrimsonTheme.crimson, style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
-                    .rotationEffect(.degrees(135))
-            }
-
-            // 0 dB top-center tick
-            Rectangle()
-                .fill(Color.white.opacity(0.45))
-                .frame(width: 1.2, height: 5)
-                .offset(y: -35)
-
-            VStack(spacing: 1) {
-                Text(String(format: "%+.1f", preampDB))
-                    .font(.system(size: 13.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(abs(preampDB) > 0.05 ? CrimsonTheme.crimson : CrimsonTheme.textPrimary)
-
-                Text("PRE dB")
-                    .font(.system(size: 8, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(CrimsonTheme.textTertiary)
-            }
-
-            Circle()
-                .strokeBorder(CrimsonTheme.hairline, lineWidth: 0.8)
-        }
-        .frame(width: 82, height: 82)
-        .contentShape(Circle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    if dragStartPreamp == nil {
-                        dragStartPreamp = preampDB
-                    }
-                    let start = dragStartPreamp ?? preampDB
-                    let delta = Float(-value.translation.height / 5.0)
-                    let next = EQProfile.clampPreamp(((start + delta) * 10.0).rounded() / 10.0)
-                    onChange(next, false)
+    func body(content: Content) -> some View {
+        content
+            .alert("New Custom Profile", isPresented: $isNewCustomAlertPresented) {
+                TextField("Profile name", text: $newCustomNameDraft)
+                Button("Cancel", role: .cancel) {
+                    newCustomNameDraft = ""
                 }
-                .onEnded { value in
-                    let start = dragStartPreamp ?? preampDB
-                    let delta = Float(-value.translation.height / 5.0)
-                    let next = EQProfile.clampPreamp(((start + delta) * 10.0).rounded() / 10.0)
-                    dragStartPreamp = nil
-                    onChange(next, true)
+                Button("Create") {
+                    let name = newCustomNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    profileStore.createBlankProfile(name: name.isEmpty ? "Custom EQ" : name, initialBand: nil)
+                    newCustomNameDraft = ""
                 }
-        )
-        .onTapGesture(count: 2) {
-            onChange(0.0, true)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Preamp Gain")
-        .accessibilityValue(String(format: "%+.1f dB", preampDB))
+            } message: {
+                Text("Create a blank parametric EQ profile that you can tune in the Tuner tab.")
+            }
+            .alert("Rename Profile", isPresented: isRenameAlertPresented, presenting: renamingProfile) { profile in
+                TextField("Profile name", text: $renameDraft)
+                Button("Cancel", role: .cancel) {
+                    renamingProfile = nil
+                }
+                Button("Save") {
+                    profileStore.renameProfile(id: profile.id, newName: renameDraft)
+                    renamingProfile = nil
+                }
+            } message: { profile in
+                Text("Enter a new name for \"\(profile.name)\".")
+            }
+            .alert("Auto-Switch Keyword", isPresented: isKeywordAlertPresented, presenting: keywordEditingProfile) { profile in
+                TextField("e.g. AirPods Pro, WH-1000XM5", text: $keywordDraft)
+                Button("Cancel", role: .cancel) {
+                    keywordEditingProfile = nil
+                }
+                Button("Save") {
+                    let trimmed = keywordDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    profileStore.setAutoSwitchKeyword(for: profile.id, keyword: trimmed.isEmpty ? nil : trimmed)
+                    keywordEditingProfile = nil
+                }
+            } message: { profile in
+                Text("Automatically activate \"\(profile.name)\" when an audio output device name contains this text.")
+            }
+            .alert("Delete Profile", isPresented: isDeleteAlertPresented, presenting: deletingProfile) { profile in
+                Button("Cancel", role: .cancel) {
+                    deletingProfile = nil
+                }
+                Button("Delete", role: .destructive) {
+                    profileStore.deleteProfile(id: profile.id)
+                    deletingProfile = nil
+                }
+            } message: { profile in
+                Text("Delete \"\(profile.name)\"? This cannot be undone.")
+            }
     }
 }
 
@@ -1175,12 +1377,12 @@ private struct FilterEditorSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                CrimsonTheme.canvas.ignoresSafeArea()
+                NothingTheme.canvas.ignoresSafeArea()
 
                 Form {
                     Section {
                         Toggle("Band Active", isOn: $isEnabled)
-                            .tint(CrimsonTheme.crimson)
+                            .tint(NothingTheme.red)
 
                         Picker("Filter Type", selection: $filterType) {
                             Text("Peaking (PK)").tag(EQFilterType.pk)
@@ -1191,7 +1393,7 @@ private struct FilterEditorSheet: View {
                     } header: {
                         Text("Filter")
                     }
-                    .listRowBackground(CrimsonTheme.surface)
+                    .listRowBackground(NothingTheme.card)
 
                     Section {
                         VStack(alignment: .leading, spacing: 6) {
@@ -1200,10 +1402,10 @@ private struct FilterEditorSheet: View {
                                 Spacer()
                                 Text(frequency >= 1000 ? String(format: "%.2f kHz", frequency / 1000.0) : String(format: "%.0f Hz", frequency))
                                     .font(.system(.body, design: .monospaced).weight(.bold))
-                                    .foregroundStyle(CrimsonTheme.crimson)
+                                    .foregroundStyle(NothingTheme.red)
                             }
                             Slider(value: logFreqBinding, in: log10(20.0)...log10(20000.0))
-                                .tint(CrimsonTheme.crimson)
+                                .tint(NothingTheme.red)
                         }
 
                         VStack(alignment: .leading, spacing: 6) {
@@ -1212,10 +1414,10 @@ private struct FilterEditorSheet: View {
                                 Spacer()
                                 Text(String(format: "%+.1f dB", gain))
                                     .font(.system(.body, design: .monospaced).weight(.bold))
-                                    .foregroundStyle(CrimsonTheme.crimson)
+                                    .foregroundStyle(NothingTheme.red)
                             }
                             Slider(value: $gain, in: -18.0...18.0, step: 0.1)
-                                .tint(CrimsonTheme.crimson)
+                                .tint(NothingTheme.red)
                         }
 
                         VStack(alignment: .leading, spacing: 6) {
@@ -1224,15 +1426,15 @@ private struct FilterEditorSheet: View {
                                 Spacer()
                                 Text(String(format: "%.2f", q))
                                     .font(.system(.body, design: .monospaced).weight(.bold))
-                                    .foregroundStyle(CrimsonTheme.textPrimary)
+                                    .foregroundStyle(NothingTheme.ink)
                             }
                             Slider(value: $q, in: 0.1...10.0, step: 0.05)
-                                .tint(CrimsonTheme.crimson)
+                                .tint(NothingTheme.red)
                         }
                     } header: {
                         Text("Parameters")
                     }
-                    .listRowBackground(CrimsonTheme.surface)
+                    .listRowBackground(NothingTheme.card)
 
                     if let onDelete {
                         Section {
@@ -1241,7 +1443,7 @@ private struct FilterEditorSheet: View {
                                 dismiss()
                             }
                         }
-                        .listRowBackground(CrimsonTheme.surface)
+                        .listRowBackground(NothingTheme.card)
                     }
                 }
                 .scrollContentBackground(.hidden)
@@ -1269,74 +1471,6 @@ private struct FilterEditorSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
-        .tint(CrimsonTheme.crimson)
-    }
-}
-
-private struct ProfileAlertsModifier: ViewModifier {
-    @ObservedObject var profileStore: ProfileStore
-    @Binding var isNewCustomAlertPresented: Bool
-    @Binding var newCustomNameDraft: String
-    let isRenameAlertPresented: Binding<Bool>
-    @Binding var renamingProfile: EQProfile?
-    @Binding var renameDraft: String
-    let isKeywordAlertPresented: Binding<Bool>
-    @Binding var keywordEditingProfile: EQProfile?
-    @Binding var keywordDraft: String
-    let isDeleteAlertPresented: Binding<Bool>
-    @Binding var deletingProfile: EQProfile?
-
-    func body(content: Content) -> some View {
-        content
-            .alert("New Custom Profile", isPresented: $isNewCustomAlertPresented) {
-                TextField("Profile name", text: $newCustomNameDraft)
-                Button("Cancel", role: .cancel) {
-                    newCustomNameDraft = ""
-                }
-                Button("Create") {
-                    let name = newCustomNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    profileStore.createBlankProfile(name: name.isEmpty ? "Custom EQ" : name, initialBand: nil)
-                    newCustomNameDraft = ""
-                }
-            } message: {
-                Text("Create a blank parametric EQ profile that you can edit interactively.")
-            }
-            .alert("Rename Profile", isPresented: isRenameAlertPresented, presenting: renamingProfile) { profile in
-                TextField("Profile name", text: $renameDraft)
-                Button("Cancel", role: .cancel) {
-                    renamingProfile = nil
-                }
-                Button("Save") {
-                    profileStore.renameProfile(id: profile.id, newName: renameDraft)
-                    renamingProfile = nil
-                }
-            } message: { profile in
-                Text("Enter a new name for \"\(profile.name)\".")
-            }
-            .alert("Auto-Switch Keyword", isPresented: isKeywordAlertPresented, presenting: keywordEditingProfile) { profile in
-                TextField("e.g. AirPods Pro, WH-1000XM5", text: $keywordDraft)
-                Button("Cancel", role: .cancel) {
-                    keywordEditingProfile = nil
-                }
-                Button("Save") {
-                    let trimmed = keywordDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    profileStore.setAutoSwitchKeyword(for: profile.id, keyword: trimmed.isEmpty ? nil : trimmed)
-                    keywordEditingProfile = nil
-                }
-            } message: { profile in
-                Text("Automatically activate \"\(profile.name)\" when an audio output device name contains this text.")
-            }
-            .alert("Delete Profile", isPresented: isDeleteAlertPresented, presenting: deletingProfile) { profile in
-                Button("Cancel", role: .cancel) {
-                    deletingProfile = nil
-                }
-                Button("Delete", role: .destructive) {
-                    profileStore.deleteProfile(id: profile.id)
-                    deletingProfile = nil
-                }
-            } message: { profile in
-                Text("Delete \"\(profile.name)\"? This cannot be undone.")
-            }
+        .tint(NothingTheme.red)
     }
 }
