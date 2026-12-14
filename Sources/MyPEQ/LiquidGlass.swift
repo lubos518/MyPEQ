@@ -1,5 +1,5 @@
 //  LiquidGlass.swift
-//  Nothing OS / Nothing X adaptive design tokens, matte bento cards, dot-matrix wordmark, and native Liquid Glass.
+//  Nothing OS / Nothing X adaptive design tokens, matte bento cards, dot-grid depth, and native iOS 27 Liquid Glass.
 
 import SwiftUI
 import UIKit
@@ -70,7 +70,7 @@ public enum NothingTheme {
 
     /// Surgical Nothing Red (#D71921).
     public static let red = Color(red: 0.843, green: 0.098, blue: 0.129)
-    public static let redSoft = Color(red: 0.843, green: 0.098, blue: 0.129).opacity(0.13)
+    public static let redSoft = Color(red: 0.843, green: 0.098, blue: 0.129).opacity(0.16)
 
     /// Soft card drop shadow in Light mode only.
     public static let cardShadow = adaptive(
@@ -79,12 +79,41 @@ public enum NothingTheme {
     )
 }
 
+/// Subtle architectural monochrome dot-matrix grid so native iOS 27 Liquid Glass visibly refracts Nothing geometry.
+public struct NothingDotGridBackground: View {
+    public init() {}
+
+    public var body: some View {
+        ZStack {
+            NothingTheme.canvas
+
+            Canvas { context, size in
+                let spacing: CGFloat = 18
+                let dotDiameter: CGFloat = 1.2
+                let dotColor = NothingTheme.ink.opacity(0.06)
+
+                var y: CGFloat = spacing * 0.5
+                while y < size.height {
+                    var x: CGFloat = spacing * 0.5
+                    while x < size.width {
+                        let rect = CGRect(x: x, y: y, width: dotDiameter, height: dotDiameter)
+                        context.fill(Path(ellipseIn: rect), with: .color(dotColor))
+                        x += spacing
+                    }
+                    y += spacing
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .ignoresSafeArea()
+    }
+}
+
 public struct LiquidGlassBackground: View {
     public init() {}
 
     public var body: some View {
-        NothingTheme.canvas
-            .ignoresSafeArea()
+        NothingDotGridBackground()
     }
 }
 
@@ -153,50 +182,6 @@ public struct NativeGlassShapeModifier<S: InsettableShape>: ViewModifier {
         case (nil, false):
             return Glass.regular
         }
-    }
-}
-
-/// Crisp 5x5 dot-matrix "MY·PEQ" wordmark with Nothing Red center separator dot.
-public struct NothingDotLogo: View {
-    public init() {}
-
-    private static let glyphs: [[String]] = [
-        // M
-        ["10001", "11011", "10101", "10001", "10001"],
-        // Y
-        ["10001", "01010", "00100", "00100", "00100"],
-        // · (red center dot marker)
-        ["00", "00", "22", "22", "00"],
-        // P
-        ["11110", "10001", "11110", "10000", "10000"],
-        // E
-        ["11111", "10000", "11110", "10000", "11111"],
-        // Q
-        ["01110", "10001", "10101", "10010", "01101"]
-    ]
-
-    public var body: some View {
-        Canvas { context, size in
-            let dotPitch: CGFloat = min(size.height / 5.0, 3.2)
-            let dotDiameter: CGFloat = dotPitch * 0.72
-            var cursorX: CGFloat = 0
-
-            for glyph in Self.glyphs {
-                let cols = glyph.first?.count ?? 0
-                for (rowIdx, row) in glyph.enumerated() {
-                    for (colIdx, ch) in row.enumerated() where ch != "0" {
-                        let x = cursorX + CGFloat(colIdx) * dotPitch
-                        let y = CGFloat(rowIdx) * dotPitch
-                        let rect = CGRect(x: x, y: y, width: dotDiameter, height: dotDiameter)
-                        let color: Color = (ch == "2") ? NothingTheme.red : NothingTheme.ink
-                        context.fill(Path(ellipseIn: rect), with: .color(color))
-                    }
-                }
-                cursorX += CGFloat(cols) * dotPitch + dotPitch * 0.85
-            }
-        }
-        .frame(width: 96, height: 16)
-        .accessibilityLabel("MyPEQ")
     }
 }
 

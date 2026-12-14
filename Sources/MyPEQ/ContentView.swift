@@ -1,21 +1,27 @@
 //  ContentView.swift
-//  Concept B: Nothing Bento Tabs — modular read-only bento deck with explicit drill-in editing.
+//  Native iOS 27 TabView + Liquid Glass + Nothing OS modular bento layout & safe band editor.
 
 import SwiftUI
 import UniformTypeIdentifiers
 
 private enum NothingTab: String, CaseIterable, Identifiable {
-    case deck = "DECK"
-    case profiles = "PROFILES"
-    case tuner = "TUNER"
+    case deck = "Deck"
+    case profiles = "Profiles"
+    case tuner = "Tuner"
 
     var id: String { rawValue }
+}
+
+private enum FilterShapeKind {
+    case lowShelf
+    case peaking
+    case highShelf
 }
 
 private struct FilterEditorTarget: Identifiable {
     let id = UUID()
     let profileID: UUID
-    let profileName: String
+    let baseProfile: EQProfile
     let existingBand: EQBand?
     let initialBand: EQBand
 }
@@ -131,7 +137,7 @@ public struct ContentView: View {
     public init() {}
 
     public var body: some View {
-        mainStage
+        nativeTabsRoot
             .preferredColorScheme(resolvedColorScheme)
             .tint(NothingTheme.red)
             .onAppear {
@@ -182,9 +188,16 @@ public struct ContentView: View {
             }
             .sheet(item: $filterEditorTarget) { target in
                 FilterEditorSheet(
-                    profileName: target.profileName,
+                    baseProfile: target.baseProfile,
+                    sampleRate: audioEngine.sampleRate,
                     existingBand: target.existingBand,
                     initialBand: target.initialBand,
+                    onPreview: { draftBand in
+                        profileStore.previewBand(in: target.profileID, draftBand: draftBand)
+                    },
+                    onCancelPreview: {
+                        profileStore.endBandPreview()
+                    },
                     onSave: { savedBand in
                         if target.existingBand != nil {
                             profileStore.updateBand(in: target.profileID, band: savedBand, persist: true)
@@ -204,41 +217,25 @@ public struct ContentView: View {
             }
     }
 
-    private var mainStage: some View {
-        ZStack(alignment: .bottom) {
-            LiquidGlassBackground()
-
-            VStack(spacing: 0) {
-                nothingHeader
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
-
-                if audioEngine.isLoopbackDetected {
-                    loopbackWarningBanner
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
-                }
-
-                ScrollView(showsIndicators: false) {
-                    Group {
-                        switch activeTab {
-                        case .deck:
-                            deckTabView
-                        case .profiles:
-                            profilesTabView
-                        case .tuner:
-                            tunerTabView
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 92)
+    private var nativeTabsRoot: some View {
+        TabView(selection: $activeTab) {
+            Tab("Deck", systemImage: "square.grid.2x2", value: NothingTab.deck) {
+                NavigationStack {
+                    deckScrollContent
                 }
             }
 
-            bottomTabDock
-                .padding(.horizontal, 24)
-                .padding(.bottom, 10)
+            Tab("Profiles", systemImage: "headphones", value: NothingTab.profiles) {
+                NavigationStack {
+                    profilesScrollContent
+                }
+            }
+
+            Tab("Tuner", systemImage: "slider.horizontal.3", value: NothingTab.tuner) {
+                NavigationStack {
+                    tunerScrollContent
+                }
+            }
         }
     }
 
@@ -247,48 +244,148 @@ public struct ContentView: View {
         profileStore.lastErrorMessage = nil
     }
 
-    // MARK: - Header
+    // MARK: - Navigation Stacks
 
-    private var nothingHeader: some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                NothingDotLogo()
+    private var deckScrollContent: some View {
+        ZStack {
+            LiquidGlassBackground()
 
-                Text("\(routeDisplayName.uppercased()) • \(headerRateTag)")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .tracking(0.6)
-                    .foregroundStyle(NothingTheme.inkMuted)
-                    .lineLimit(1)
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 12) {
+                    if audioEngine.isLoopbackDetected {
+                        loopbackWarningBanner
+                    }
+
+                    deckTabView
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 24)
+            }
+        }
+        .navigationTitle(routeDisplayName)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 7, height: 7)
+
+                    Text(headerRateTag)
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(NothingTheme.ink)
+                }
+                .fixedSize()
+                .accessibilityLabel("Engine status: \(headerRateTag)")
             }
 
-            Spacer(minLength: 6)
-
-            // Tab / Lock state badge
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(statusDotColor)
-                    .frame(width: 6, height: 6)
-
-                Text(headerBadgeText)
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .tracking(0.5)
-                    .foregroundStyle(NothingTheme.inkMuted)
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    appearanceMode = (appearanceMode + 1) % 3
+                } label: {
+                    Image(systemName: appearanceIconName)
+                }
+                .accessibilityLabel("Cycle Appearance Mode")
             }
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .nothingBentoCard(cornerRadius: 16)
+        }
+    }
 
-            // Theme toggle (System / Light / Dark)
-            Button {
-                appearanceMode = (appearanceMode + 1) % 3
-            } label: {
-                Image(systemName: appearanceIconName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(NothingTheme.ink)
-                    .frame(width: 32, height: 32)
+    private var profilesScrollContent: some View {
+        ZStack {
+            LiquidGlassBackground()
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 12) {
+                    if audioEngine.isLoopbackDetected {
+                        loopbackWarningBanner
+                    }
+
+                    profilesTabView
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 24)
             }
-            .nothingBentoCard(cornerRadius: 16)
-            .accessibilityLabel("Cycle Appearance Mode")
+        }
+        .navigationTitle("Profiles")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        pendingReplaceProfileID = nil
+                        isFileImporterPresented = true
+                    } label: {
+                        Label("Import .txt File", systemImage: "doc.badge.plus")
+                    }
+
+                    Button {
+                        newCustomNameDraft = ""
+                        isNewCustomAlertPresented = true
+                    } label: {
+                        Label("New Custom Slot", systemImage: "slider.horizontal.3")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("Add Profile")
+            }
+        }
+    }
+
+    private var tunerScrollContent: some View {
+        ZStack {
+            LiquidGlassBackground()
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 12) {
+                    if audioEngine.isLoopbackDetected {
+                        loopbackWarningBanner
+                    }
+
+                    tunerTabView
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 24)
+            }
+        }
+        .navigationTitle(editingProfile?.name ?? "Tuner")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if profileStore.profiles.count > 1, let profile = editingProfile {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        ForEach(profileStore.profiles) { candidate in
+                            Button {
+                                profileStore.selectProfileForEditing(id: candidate.id)
+                            } label: {
+                                if candidate.id == profile.id {
+                                    Label(candidate.name, systemImage: "checkmark")
+                                } else {
+                                    Text(candidate.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                    }
+                    .accessibilityLabel("Switch Tuned Profile")
+                }
+            }
+
+            if let profile = editingProfile {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        presentNewFilterSheet(for: profile)
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .disabled(profile.bands.count >= APOParser.maxHardwareBands)
+                    .accessibilityLabel("Add Filter Band")
+                }
+            }
         }
     }
 
@@ -303,14 +400,14 @@ public struct ContentView: View {
         if audioEngine.isStreamingAudio {
             let khz = audioEngine.sampleRate / 1000.0
             let rate = abs(khz.rounded() - khz) < 0.05
-                ? String(format: "%.0fkHz", khz)
-                : String(format: "%.1fkHz", khz)
+                ? String(format: "%.0fk", khz)
+                : String(format: "%.1fk", khz)
             return "LIVE \(rate)"
         }
         if audioEngine.isEcoStandby {
-            return "ECO STANDBY"
+            return "ECO"
         }
-        return audioEngine.isHeadphoneConnected ? "LINKED" : "STANDBY"
+        return audioEngine.isHeadphoneConnected ? "LINKED" : "READY"
     }
 
     private var statusDotColor: Color {
@@ -318,14 +415,6 @@ public struct ContentView: View {
             return NothingTheme.inkSubtle
         }
         return audioEngine.isStreamingAudio ? NothingTheme.red : NothingTheme.ink
-    }
-
-    private var headerBadgeText: String {
-        switch activeTab {
-        case .deck: return "LOCKED"
-        case .profiles: return "PROFILES"
-        case .tuner: return "TUNER"
-        }
     }
 
     private var loopbackWarningBanner: some View {
@@ -346,7 +435,7 @@ public struct ContentView: View {
         .nothingBentoCard(cornerRadius: 16, isHighlighted: true)
     }
 
-    // MARK: - Tab 1: DECK (100% Read-Only Bento Dashboard)
+    // MARK: - Tab 1: DECK (Read-Only Curve + Native Liquid Glass 2x2 Bento Tiles)
 
     private var deckTabView: some View {
         let twoCols = [
@@ -354,7 +443,7 @@ public struct ContentView: View {
             GridItem(.flexible(), spacing: 10)
         ]
 
-        return VStack(spacing: 10) {
+        return VStack(spacing: 12) {
             if profileStore.profiles.isEmpty {
                 emptyProfilesCard
             } else {
@@ -364,7 +453,7 @@ public struct ContentView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("ACTIVE CURVE • READ-ONLY")
+                            Text("ACTIVE CURVE • LOCKED")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                                 .tracking(0.7)
                                 .foregroundStyle(NothingTheme.inkMuted)
@@ -390,7 +479,7 @@ public struct ContentView: View {
                             isInteractive: false,
                             compact: true
                         )
-                        .frame(height: 148)
+                        .frame(height: 152)
 
                         HStack(alignment: .firstTextBaseline) {
                             Text(displayedGraphProfile.name)
@@ -411,67 +500,74 @@ public struct ContentView: View {
                 .buttonStyle(.plain)
             }
 
-            // 2x2 Bento Widget Grid
-            LazyVGrid(columns: twoCols, spacing: 10) {
-                // Tile 1: MASTER EQ
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
-                        audioEngine.isMasterEnabled.toggle()
+            // 2x2 Native Liquid Glass Bento Grid (reacts directly to system Clear/Tinted glass setting)
+            GlassEffectContainer(spacing: 10) {
+                LazyVGrid(columns: twoCols, spacing: 10) {
+                    // Tile 1: MASTER EQ
+                    Button {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
+                            audioEngine.isMasterEnabled.toggle()
+                        }
+                    } label: {
+                        bentoSquareTileContent(
+                            label: "MASTER EQ",
+                            value: audioEngine.isMasterEnabled ? "ACTIVE" : "BYPASS",
+                            subtitle: masterSubtitle,
+                            isActiveDot: audioEngine.isMasterEnabled
+                        )
                     }
-                } label: {
-                    bentoSquareWidget(
-                        label: "MASTER EQ",
-                        value: audioEngine.isMasterEnabled ? "ACTIVE" : "BYPASS",
-                        subtitle: masterSubtitle,
-                        isActiveDot: audioEngine.isMasterEnabled,
-                        isHighlighted: audioEngine.isMasterEnabled
+                    .buttonStyle(.plain)
+                    .nativeGlassPanel(
+                        cornerRadius: 22,
+                        tint: audioEngine.isMasterEnabled ? NothingTheme.redSoft : nil,
+                        interactive: true
                     )
-                }
-                .buttonStyle(.plain)
 
-                // Tile 2: ECO POWER
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
-                        audioEngine.isEcoModeEnabled.toggle()
+                    // Tile 2: ECO POWER
+                    Button {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
+                            audioEngine.isEcoModeEnabled.toggle()
+                        }
+                    } label: {
+                        bentoSquareTileContent(
+                            label: "POWER",
+                            value: audioEngine.isEcoModeEnabled ? "ECO ON" : "ECO OFF",
+                            subtitle: audioEngine.isEcoStandby ? "STANDBY SLEEP" : "30S AUTO SLEEP",
+                            isActiveDot: audioEngine.isEcoModeEnabled
+                        )
                     }
-                } label: {
-                    bentoSquareWidget(
-                        label: "POWER",
-                        value: audioEngine.isEcoModeEnabled ? "ECO ON" : "ECO OFF",
-                        subtitle: audioEngine.isEcoStandby ? "STANDBY SLEEP" : "30S AUTO SLEEP",
-                        isActiveDot: audioEngine.isEcoModeEnabled,
-                        isHighlighted: false
-                    )
-                }
-                .buttonStyle(.plain)
+                    .buttonStyle(.plain)
+                    .nativeGlassPanel(cornerRadius: 22, interactive: true)
 
-                // Tile 3: ROUTE MATCH
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
-                        profileStore.isAutoSwitchEnabled.toggle()
+                    // Tile 3: ROUTE MATCH
+                    Button {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
+                            profileStore.isAutoSwitchEnabled.toggle()
+                        }
+                    } label: {
+                        bentoSquareTileContent(
+                            label: "ROUTE MATCH",
+                            value: profileStore.isAutoSwitchEnabled ? "AUTO" : "MANUAL",
+                            subtitle: audioEngine.isHeadphoneConnected ? "DEVICE LINKED" : "KEYWORD RULE",
+                            isActiveDot: profileStore.isAutoSwitchEnabled
+                        )
                     }
-                } label: {
-                    bentoSquareWidget(
-                        label: "ROUTE MATCH",
-                        value: profileStore.isAutoSwitchEnabled ? "AUTO" : "MANUAL",
-                        subtitle: audioEngine.isHeadphoneConnected ? "DEVICE LINKED" : "KEYWORD RULE",
-                        isActiveDot: profileStore.isAutoSwitchEnabled,
-                        isHighlighted: false
-                    )
-                }
-                .buttonStyle(.plain)
+                    .buttonStyle(.plain)
+                    .nativeGlassPanel(cornerRadius: 22, interactive: true)
 
-                // Tile 4: PREAMP (Read-only drill-in to TUNER)
-                Button {
-                    switchTab(to: .tuner)
-                } label: {
-                    bentoDrillWidget(
-                        label: "PREAMP",
-                        value: String(format: "%+.1f dB", editingProfile?.preampDB ?? 0.0),
-                        subtitle: "TAP TO ADJUST"
-                    )
+                    // Tile 4: PREAMP (Read-only drill-in to TUNER)
+                    Button {
+                        switchTab(to: .tuner)
+                    } label: {
+                        bentoDrillTileContent(
+                            label: "PREAMP",
+                            value: String(format: "%+.1f dB", editingProfile?.preampDB ?? 0.0),
+                            subtitle: "TAP TO ADJUST"
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .nativeGlassPanel(cornerRadius: 22, interactive: true)
                 }
-                .buttonStyle(.plain)
             }
 
             // Active Stack Summary Rectangle -> taps into PROFILES
@@ -536,12 +632,11 @@ public struct ContentView: View {
         return audioEngine.isEcoStandby ? "ECO SLEEPING" : "LISTENING"
     }
 
-    private func bentoSquareWidget(
+    private func bentoSquareTileContent(
         label: String,
         value: String,
         subtitle: String,
-        isActiveDot: Bool,
-        isHighlighted: Bool
+        isActiveDot: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -569,11 +664,11 @@ public struct ContentView: View {
                 .lineLimit(1)
         }
         .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 110, alignment: .leading)
-        .nothingBentoCard(cornerRadius: 22, isHighlighted: isHighlighted)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    private func bentoDrillWidget(
+    private func bentoDrillTileContent(
         label: String,
         value: String,
         subtitle: String
@@ -604,8 +699,8 @@ public struct ContentView: View {
                 .lineLimit(1)
         }
         .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 110, alignment: .leading)
-        .nothingBentoCard(cornerRadius: 22)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     private var emptyProfilesCard: some View {
@@ -654,7 +749,7 @@ public struct ContentView: View {
         .nothingBentoCard(cornerRadius: 24)
     }
 
-    // MARK: - Tab 2: PROFILES (Modular Nothing Bento Cards)
+    // MARK: - Tab 2: PROFILES
 
     private var profilesTabView: some View {
         VStack(spacing: 10) {
@@ -892,57 +987,6 @@ public struct ContentView: View {
     private var tunerTabView: some View {
         VStack(spacing: 10) {
             if let profile = editingProfile {
-                // Top selector + Add Band button
-                HStack(spacing: 8) {
-                    Menu {
-                        ForEach(profileStore.profiles) { candidate in
-                            Button {
-                                profileStore.selectProfileForEditing(id: candidate.id)
-                            } label: {
-                                if candidate.id == profile.id {
-                                    Label(candidate.name, systemImage: "checkmark")
-                                } else {
-                                    Text(candidate.name)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(profileStore.isProfileActive(profile.id) ? NothingTheme.red : NothingTheme.inkSubtle)
-                                .frame(width: 6, height: 6)
-                            Text(profile.name.uppercased())
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                .foregroundStyle(NothingTheme.ink)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(NothingTheme.inkMuted)
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
-                        .nothingBentoCard(cornerRadius: 18)
-                    }
-
-                    Spacer()
-
-                    Button {
-                        presentNewFilterSheet(for: profile)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "plus")
-                            Text("ADD BAND")
-                        }
-                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(NothingTheme.invertedInk)
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
-                        .background(Capsule().fill(NothingTheme.ink))
-                    }
-                    .disabled(profile.bands.count >= APOParser.maxHardwareBands)
-                    .opacity(profile.bands.count >= APOParser.maxHardwareBands ? 0.4 : 1.0)
-                }
-
                 // Read-only live curve card (prevents accidental touches while scrolling)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -963,7 +1007,7 @@ public struct ContentView: View {
                         isInteractive: false,
                         compact: true
                     )
-                    .frame(height: 132)
+                    .frame(height: 136)
                 }
                 .padding(14)
                 .nothingBentoCard(cornerRadius: 22)
@@ -1020,7 +1064,7 @@ public struct ContentView: View {
                 .padding(14)
                 .nothingBentoCard(cornerRadius: 20)
 
-                // Discrete Filter Band Rectangles (Tap -> opens FilterEditorSheet)
+                // Discrete Filter Band Rectangles (Tap -> opens Nothing FilterEditorSheet)
                 HStack {
                     Text("FILTER BANDS (\(profile.bands.count)/\(APOParser.maxHardwareBands))")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -1073,7 +1117,7 @@ public struct ContentView: View {
                 selectedBandID = band.id
                 filterEditorTarget = FilterEditorTarget(
                     profileID: profile.id,
-                    profileName: profile.name,
+                    baseProfile: profile,
                     existingBand: band,
                     initialBand: band
                 )
@@ -1127,42 +1171,6 @@ public struct ContentView: View {
         .padding(.horizontal, 13)
         .padding(.vertical, 11)
         .nothingBentoCard(cornerRadius: 17, isHighlighted: isSelected && band.isEnabled)
-    }
-
-    // MARK: - Floating Bottom Nothing Tab Pill
-
-    private var bottomTabDock: some View {
-        GlassEffectContainer(spacing: 4) {
-            HStack(spacing: 4) {
-                ForEach(NothingTab.allCases) { tab in
-                    let isSelected = activeTab == tab
-                    Button {
-                        switchTab(to: tab)
-                    } label: {
-                        HStack(spacing: 5) {
-                            if isSelected {
-                                Circle()
-                                    .fill(NothingTheme.red)
-                                    .frame(width: 5, height: 5)
-                            }
-                            Text(tab.rawValue)
-                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                .tracking(0.6)
-                        }
-                        .foregroundStyle(isSelected ? NothingTheme.invertedInk : NothingTheme.inkMuted)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 40)
-                        .background(
-                            Capsule()
-                                .fill(isSelected ? NothingTheme.ink : Color.clear)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(4)
-            .nativeGlassCapsule(interactive: false)
-        }
     }
 
     // MARK: - Helpers
@@ -1222,7 +1230,7 @@ public struct ContentView: View {
         )
         filterEditorTarget = FilterEditorTarget(
             profileID: profile.id,
-            profileName: profile.name,
+            baseProfile: profile,
             existingBand: nil,
             initialBand: defaultBand
         )
@@ -1326,33 +1334,45 @@ private struct ProfileAlertsModifier: ViewModifier {
     }
 }
 
-// MARK: - Precision Filter Band Editor Sheet
+// MARK: - Nothing Bento Filter Band Editor Sheet (Live Audition + Safe Cancel Revert)
 
 private struct FilterEditorSheet: View {
-    let profileName: String
+    let baseProfile: EQProfile
+    let sampleRate: Double
     let existingBand: EQBand?
+    let onPreview: (EQBand) -> Void
+    let onCancelPreview: () -> Void
     let onSave: (EQBand) -> Void
     let onDelete: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
 
+    private let bandID: UUID
     @State private var frequency: Double
     @State private var gain: Double
     @State private var q: Double
     @State private var filterType: EQFilterType
     @State private var isEnabled: Bool
+    @State private var didCommit = false
 
     init(
-        profileName: String,
+        baseProfile: EQProfile,
+        sampleRate: Double,
         existingBand: EQBand?,
         initialBand: EQBand,
+        onPreview: @escaping (EQBand) -> Void,
+        onCancelPreview: @escaping () -> Void,
         onSave: @escaping (EQBand) -> Void,
         onDelete: (() -> Void)?
     ) {
-        self.profileName = profileName
+        self.baseProfile = baseProfile
+        self.sampleRate = sampleRate
         self.existingBand = existingBand
+        self.onPreview = onPreview
+        self.onCancelPreview = onCancelPreview
         self.onSave = onSave
         self.onDelete = onDelete
+        self.bandID = existingBand?.id ?? initialBand.id
         _frequency = State(initialValue: Double(initialBand.frequency))
         _gain = State(initialValue: Double(initialBand.gain))
         _q = State(initialValue: Double(initialBand.q))
@@ -1367,6 +1387,34 @@ private struct FilterEditorSheet: View {
         _isEnabled = State(initialValue: initialBand.isEnabled)
     }
 
+    private var draftBand: EQBand {
+        EQBand(
+            id: bandID,
+            frequency: EQBand.clampFrequency(Float(frequency)),
+            gain: EQBand.clampGain(Float((gain * 10.0).rounded() / 10.0)),
+            q: EQBand.clampQ(Float((q * 100.0).rounded() / 100.0)),
+            type: filterType,
+            isEnabled: isEnabled
+        )
+    }
+
+    private var previewProfile: EQProfile {
+        var bands = baseProfile.bands
+        if let idx = bands.firstIndex(where: { $0.id == bandID }) {
+            bands[idx] = draftBand
+        } else {
+            bands.append(draftBand)
+        }
+        return EQProfile(
+            id: baseProfile.id,
+            name: baseProfile.name,
+            preampDB: baseProfile.preampDB,
+            bands: bands,
+            importedAt: baseProfile.importedAt,
+            autoSwitchKeyword: baseProfile.autoSwitchKeyword
+        )
+    }
+
     private var logFreqBinding: Binding<Double> {
         Binding(
             get: { log10(min(max(frequency, 20.0), 20000.0)) },
@@ -1377,100 +1425,336 @@ private struct FilterEditorSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                NothingTheme.canvas.ignoresSafeArea()
+                LiquidGlassBackground()
 
-                Form {
-                    Section {
-                        Toggle("Band Active", isOn: $isEnabled)
-                            .tint(NothingTheme.red)
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 12) {
+                        liveCurvePreviewCard
+                        filterTypeAndPowerCard
+                        frequencyBentoCard
+                        gainBentoCard
+                        qBentoCard
 
-                        Picker("Filter Type", selection: $filterType) {
-                            Text("Peaking (PK)").tag(EQFilterType.pk)
-                            Text("Low Shelf (LSC)").tag(EQFilterType.lsc)
-                            Text("High Shelf (HSC)").tag(EQFilterType.hsc)
-                        }
-                        .pickerStyle(.segmented)
-                    } header: {
-                        Text("Filter")
-                    }
-                    .listRowBackground(NothingTheme.card)
-
-                    Section {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("Frequency")
-                                Spacer()
-                                Text(frequency >= 1000 ? String(format: "%.2f kHz", frequency / 1000.0) : String(format: "%.0f Hz", frequency))
-                                    .font(.system(.body, design: .monospaced).weight(.bold))
-                                    .foregroundStyle(NothingTheme.red)
-                            }
-                            Slider(value: logFreqBinding, in: log10(20.0)...log10(20000.0))
-                                .tint(NothingTheme.red)
-                        }
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("Gain")
-                                Spacer()
-                                Text(String(format: "%+.1f dB", gain))
-                                    .font(.system(.body, design: .monospaced).weight(.bold))
-                                    .foregroundStyle(NothingTheme.red)
-                            }
-                            Slider(value: $gain, in: -18.0...18.0, step: 0.1)
-                                .tint(NothingTheme.red)
-                        }
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("Quality (Q)")
-                                Spacer()
-                                Text(String(format: "%.2f", q))
-                                    .font(.system(.body, design: .monospaced).weight(.bold))
-                                    .foregroundStyle(NothingTheme.ink)
-                            }
-                            Slider(value: $q, in: 0.1...10.0, step: 0.05)
-                                .tint(NothingTheme.red)
-                        }
-                    } header: {
-                        Text("Parameters")
-                    }
-                    .listRowBackground(NothingTheme.card)
-
-                    if let onDelete {
-                        Section {
-                            Button("Delete Filter Band", role: .destructive) {
+                        if let onDelete {
+                            Button(role: .destructive) {
+                                didCommit = true
                                 onDelete()
                                 dismiss()
+                            } label: {
+                                Text("DELETE FILTER BAND")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .tracking(0.6)
+                                    .foregroundStyle(NothingTheme.red)
+                                    .frame(maxWidth: .infinity, minHeight: 46)
+                                    .nothingBentoCard(cornerRadius: 18, isHighlighted: true)
                             }
+                            .buttonStyle(.plain)
                         }
-                        .listRowBackground(NothingTheme.card)
                     }
+                    .padding(16)
                 }
-                .scrollContentBackground(.hidden)
             }
-            .navigationTitle(existingBand == nil ? "New Band • \(profileName)" : "Edit Band • \(profileName)")
+            .navigationTitle(existingBand == nil ? "New Band" : "Edit Band")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        onCancelPreview()
+                        dismiss()
+                    }
                 }
+
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        let band = EQBand(
-                            id: existingBand?.id ?? UUID(),
-                            frequency: EQBand.clampFrequency(Float(frequency)),
-                            gain: EQBand.clampGain(Float((gain * 10.0).rounded() / 10.0)),
-                            q: EQBand.clampQ(Float((q * 100.0).rounded() / 100.0)),
-                            type: filterType,
-                            isEnabled: isEnabled
-                        )
-                        onSave(band)
+                        didCommit = true
+                        onSave(draftBand)
                         dismiss()
                     }
                     .fontWeight(.bold)
                 }
             }
+            .onAppear {
+                onPreview(draftBand)
+            }
+            .onChange(of: draftBand) { _, updated in
+                onPreview(updated)
+            }
+            .onDisappear {
+                if !didCommit {
+                    onCancelPreview()
+                }
+            }
         }
         .tint(NothingTheme.red)
+    }
+
+    private var liveCurvePreviewCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("LIVE AUDITION • \(baseProfile.name.uppercased())")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(NothingTheme.inkMuted)
+                    .lineLimit(1)
+
+                Spacer()
+
+                Circle()
+                    .fill(isEnabled ? NothingTheme.red : NothingTheme.inkSubtle)
+                    .frame(width: 6, height: 6)
+            }
+
+            FrequencyResponseGraph(
+                profile: previewProfile,
+                sampleRate: sampleRate,
+                editableBands: previewProfile.bands,
+                selectedBandID: bandID,
+                isInteractive: false,
+                compact: true
+            )
+            .frame(height: 132)
+        }
+        .padding(14)
+        .nothingBentoCard(cornerRadius: 22)
+    }
+
+    private var filterTypeAndPowerCard: some View {
+        HStack(spacing: 8) {
+            shapeTile(kind: .lowShelf, label: "LS", isSelected: filterType == .lsc || filterType == .ls) {
+                filterType = .lsc
+            }
+
+            shapeTile(kind: .peaking, label: "PK", isSelected: filterType == .pk) {
+                filterType = .pk
+            }
+
+            shapeTile(kind: .highShelf, label: "HS", isSelected: filterType == .hsc || filterType == .hs) {
+                filterType = .hsc
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                isEnabled.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(isEnabled ? Color.white : NothingTheme.inkSubtle)
+                        .frame(width: 6, height: 6)
+                    Text(isEnabled ? "ON" : "OFF")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                }
+                .foregroundStyle(isEnabled ? Color.white : NothingTheme.inkMuted)
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(isEnabled ? NothingTheme.red : NothingTheme.well)
+                )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(12)
+        .nothingBentoCard(cornerRadius: 20)
+    }
+
+    private func shapeTile(
+        kind: FilterShapeKind,
+        label: String,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                FilterShapeGlyph(kind: kind)
+                    .stroke(
+                        isSelected ? NothingTheme.red : NothingTheme.inkMuted,
+                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+                    )
+                    .frame(width: 24, height: 14)
+
+                Text(label)
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(isSelected ? NothingTheme.ink : NothingTheme.inkMuted)
+            }
+            .frame(width: 56, height: 44)
+            .background(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(isSelected ? NothingTheme.redSoft : NothingTheme.well)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(isSelected ? NothingTheme.red.opacity(0.65) : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var frequencyBentoCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("FREQUENCY")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(NothingTheme.inkMuted)
+                Spacer()
+                Text(frequency >= 1000 ? String(format: "%.2f kHz", frequency / 1000.0) : String(format: "%.0f Hz", frequency))
+                    .font(.system(size: 17, weight: .bold, design: .monospaced))
+                    .foregroundStyle(NothingTheme.ink)
+            }
+
+            Slider(value: logFreqBinding, in: log10(20.0)...log10(20000.0))
+                .tint(NothingTheme.red)
+
+            HStack(spacing: 6) {
+                stepPill("-10%") {
+                    frequency = Double(EQBand.clampFrequency(Float(frequency * 0.90)))
+                }
+                stepPill("-1%") {
+                    frequency = Double(EQBand.clampFrequency(Float(frequency * 0.99)))
+                }
+                stepPill("+1%") {
+                    frequency = Double(EQBand.clampFrequency(Float(frequency * 1.01)))
+                }
+                stepPill("+10%") {
+                    frequency = Double(EQBand.clampFrequency(Float(frequency * 1.10)))
+                }
+            }
+        }
+        .padding(14)
+        .nothingBentoCard(cornerRadius: 20)
+    }
+
+    private var gainBentoCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("GAIN")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(NothingTheme.inkMuted)
+                Spacer()
+                Text(String(format: "%+.1f dB", gain))
+                    .font(.system(size: 17, weight: .bold, design: .monospaced))
+                    .foregroundStyle(abs(gain) > 0.05 ? NothingTheme.red : NothingTheme.ink)
+            }
+
+            Slider(value: $gain, in: -18.0...18.0, step: 0.1)
+                .tint(NothingTheme.red)
+
+            HStack(spacing: 6) {
+                stepPill("-1.0") {
+                    gain = Double(EQBand.clampGain(Float(((gain - 1.0) * 10.0).rounded() / 10.0)))
+                }
+                stepPill("-0.5") {
+                    gain = Double(EQBand.clampGain(Float(((gain - 0.5) * 10.0).rounded() / 10.0)))
+                }
+                stepPill("0 dB") {
+                    gain = 0.0
+                }
+                stepPill("+0.5") {
+                    gain = Double(EQBand.clampGain(Float(((gain + 0.5) * 10.0).rounded() / 10.0)))
+                }
+                stepPill("+1.0") {
+                    gain = Double(EQBand.clampGain(Float(((gain + 1.0) * 10.0).rounded() / 10.0)))
+                }
+            }
+        }
+        .padding(14)
+        .nothingBentoCard(cornerRadius: 20)
+    }
+
+    private var qBentoCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("QUALITY (Q)")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(NothingTheme.inkMuted)
+                Spacer()
+                Text(String(format: "%.2f", q))
+                    .font(.system(size: 17, weight: .bold, design: .monospaced))
+                    .foregroundStyle(NothingTheme.ink)
+            }
+
+            Slider(value: $q, in: 0.1...10.0, step: 0.05)
+                .tint(NothingTheme.red)
+
+            HStack(spacing: 6) {
+                stepPill("-0.1") {
+                    q = Double(EQBand.clampQ(Float(((q - 0.1) * 100.0).rounded() / 100.0)))
+                }
+                stepPill("0.71") {
+                    q = 0.71
+                }
+                stepPill("1.41") {
+                    q = 1.41
+                }
+                stepPill("2.00") {
+                    q = 2.0
+                }
+                stepPill("+0.1") {
+                    q = Double(EQBand.clampQ(Float(((q + 0.1) * 100.0).rounded() / 100.0)))
+                }
+            }
+        }
+        .padding(14)
+        .nothingBentoCard(cornerRadius: 20)
+    }
+
+    private func stepPill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(NothingTheme.ink)
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(NothingTheme.well))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct FilterShapeGlyph: Shape {
+    let kind: FilterShapeKind
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let w = rect.width
+        let h = rect.height
+
+        switch kind {
+        case .lowShelf:
+            path.move(to: CGPoint(x: rect.minX, y: rect.minY + h * 0.22))
+            path.addLine(to: CGPoint(x: rect.minX + w * 0.35, y: rect.minY + h * 0.22))
+            path.addCurve(
+                to: CGPoint(x: rect.minX + w * 0.65, y: rect.minY + h * 0.78),
+                control1: CGPoint(x: rect.minX + w * 0.48, y: rect.minY + h * 0.22),
+                control2: CGPoint(x: rect.minX + w * 0.52, y: rect.minY + h * 0.78)
+            )
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + h * 0.78))
+
+        case .peaking:
+            path.move(to: CGPoint(x: rect.minX, y: rect.minY + h * 0.78))
+            path.addCurve(
+                to: CGPoint(x: rect.midX, y: rect.minY + h * 0.16),
+                control1: CGPoint(x: rect.minX + w * 0.28, y: rect.minY + h * 0.78),
+                control2: CGPoint(x: rect.minX + w * 0.34, y: rect.minY + h * 0.16)
+            )
+            path.addCurve(
+                to: CGPoint(x: rect.maxX, y: rect.minY + h * 0.78),
+                control1: CGPoint(x: rect.minX + w * 0.66, y: rect.minY + h * 0.16),
+                control2: CGPoint(x: rect.minX + w * 0.72, y: rect.minY + h * 0.78)
+            )
+
+        case .highShelf:
+            path.move(to: CGPoint(x: rect.minX, y: rect.minY + h * 0.78))
+            path.addLine(to: CGPoint(x: rect.minX + w * 0.35, y: rect.minY + h * 0.78))
+            path.addCurve(
+                to: CGPoint(x: rect.minX + w * 0.65, y: rect.minY + h * 0.22),
+                control1: CGPoint(x: rect.minX + w * 0.48, y: rect.minY + h * 0.78),
+                control2: CGPoint(x: rect.minX + w * 0.52, y: rect.minY + h * 0.22)
+            )
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + h * 0.22))
+        }
+
+        return path
     }
 }

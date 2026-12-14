@@ -293,6 +293,52 @@ public final class ProfileStore: ObservableObject {
         }
     }
 
+    /// Streams a live preview of `draftBand` to the audio engine without mutating saved profiles.
+    public func previewBand(in profileID: UUID, draftBand: EQBand) {
+        guard activeProfileIDs.contains(profileID) else { return }
+
+        let draftActive: [EQProfile] = activeProfiles.map { profile in
+            guard profile.id == profileID else { return profile }
+            var updatedBands = profile.bands
+            if let idx = updatedBands.firstIndex(where: { $0.id == draftBand.id }) {
+                updatedBands[idx] = draftBand
+            } else {
+                updatedBands.append(draftBand)
+            }
+            return EQProfile(
+                id: profile.id,
+                name: profile.name,
+                preampDB: profile.preampDB,
+                bands: updatedBands,
+                importedAt: profile.importedAt,
+                autoSwitchKeyword: profile.autoSwitchKeyword
+            )
+        }
+
+        guard !draftActive.isEmpty else { return }
+        if draftActive.count == 1, let single = draftActive.first {
+            PEQAudioEngine.shared.apply(profile: single)
+            return
+        }
+
+        let summedPreamp = draftActive.reduce(Float(0)) { $0 + $1.preampDB }
+        let mergedBands = draftActive.flatMap { $0.bands.filter(\.isEnabled) }
+        let mergedName = draftActive.map(\.name).joined(separator: " + ")
+        let merged = EQProfile(
+            id: draftActive[0].id,
+            name: mergedName,
+            preampDB: EQProfile.clampPreamp(summedPreamp),
+            bands: mergedBands,
+            importedAt: draftActive[0].importedAt
+        )
+        PEQAudioEngine.shared.apply(profile: merged)
+    }
+
+    /// Restores the saved active curve after cancelling or closing live band auditioning.
+    public func endBandPreview() {
+        PEQAudioEngine.shared.apply(profile: combinedActiveProfile)
+    }
+
     // MARK: - Automatic Headphone Detection & Switching
 
     public func setAutoSwitchKeyword(for id: UUID, keyword: String?) {
