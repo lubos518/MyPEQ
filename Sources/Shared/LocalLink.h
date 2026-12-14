@@ -51,6 +51,8 @@ void ETLinkCopyInterfaceSummary(char *outBuf, size_t bufLen);
 }
 #endif
 
+FOUNDATION_EXPORT NSNotificationName const ETLinkReceiverStateDidChangeNotification;
+
 /// 送り手（拡張側）。接続は自動で張り直す。
 @interface ETLinkSender : NSObject
 @property (class, readonly) ETLinkSender *shared;
@@ -78,6 +80,7 @@ void ETLinkSenderPushInterleaved(const float *samples, uint32_t frames, uint32_t
 @property (class, readonly) ETLinkReceiver *shared;
 @property (nonatomic, readonly) BOOL listening;
 @property (nonatomic, readonly) BOOL hasPeer;
+@property (nonatomic, readonly) BOOL activelyReceiving;
 @property (nonatomic, readonly) uint64_t receivedFrames;
 /// Current receiver sample rate (44100.0 or 48000.0 Hz). Defaults to 48000.0.
 @property (nonatomic) double sampleRate;

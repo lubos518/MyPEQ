@@ -18,6 +18,7 @@ public struct MyPEQApp: App {
                 .onAppear {
                     audioEngine.apply(profile: profileStore.combinedActiveProfile)
                     audioEngine.start()
+                    audioEngine.setScenePhase(isBackground: scenePhase == .background)
                 }
                 .onOpenURL { url in
                     do {
@@ -28,8 +29,11 @@ public struct MyPEQApp: App {
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
+                        audioEngine.setScenePhase(isBackground: false)
                         audioEngine.apply(profile: profileStore.combinedActiveProfile)
                         audioEngine.start()
+                    } else if newPhase == .background {
+                        audioEngine.setScenePhase(isBackground: true)
                     }
                 }
         }

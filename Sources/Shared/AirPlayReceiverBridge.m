@@ -34,8 +34,12 @@ static os_log_t MyPEQBridgeLog(void) {
     return atomic_load_explicit(&_running, memory_order_acquire) && ETLinkReceiver.shared.listening;
 }
 
-- (BOOL)streaming {
+- (BOOL)hasPeer {
     return ETLinkReceiver.shared.hasPeer;
+}
+
+- (BOOL)streaming {
+    return ETLinkReceiver.shared.activelyReceiving;
 }
 
 - (double)sampleRate {
@@ -101,6 +105,10 @@ void MyPEQReceiverStop(void) {
 
 bool MyPEQReceiverIsRunning(void) {
     return MyPEQAirPlayBridge.shared.running;
+}
+
+bool MyPEQReceiverHasPeer(void) {
+    return MyPEQAirPlayBridge.shared.hasPeer;
 }
 
 bool MyPEQReceiverIsStreaming(void) {

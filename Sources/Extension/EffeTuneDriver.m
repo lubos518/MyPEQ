@@ -86,6 +86,7 @@ static UInt64           gIOCount    = 0;
 static _Atomic uint64_t gWriteMixFramesTotal = 0;
 static _Atomic uint64_t gWriteMixCalls       = 0;
 static _Atomic uint64_t gSilentFrames        = 0;
+static _Atomic uint64_t gSilentRunFrames     = 0;
 
 /// ゼロタイムスタンプの状態と、走っている印（kAudioDevicePropertyDeviceIsRunning）。
 /// 計算は ETZeroTimeStamp.c にあり、Tests/Native/driver で確かめている。
@@ -652,6 +653,7 @@ static OSStatus ET_StartIO(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt
     // 止まったことになる（Apple の NullAudio はクライアントを数える。ETZeroTimeStamp.h）。
     ETZeroTimeStamp_StartIO(&gTimeline);
     gIOCount = 0;
+    atomic_store_explicit(&gSilentRunFrames, 0, memory_order_relaxed);
     pthread_mutex_unlock(&gStateMutex);
     os_log(gLog, "ET StartIO");
     return noErr;
@@ -747,18 +749,25 @@ static OSStatus ET_DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID dev
     // 厳密な 0 だけだから（-0.0 は無音、ディザの非正規数は音）。
     atomic_fetch_add_explicit(&gWriteMixFramesTotal, frames, memory_order_relaxed);
     atomic_fetch_add_explicit(&gWriteMixCalls, 1, memory_order_relaxed);
+    uint64_t silentRun = 0;
     {
         const float *sp = (const float *)ioMainBuffer;
         const size_t ns = (size_t)frames * kChannelCount;
         size_t i = 0;
         while (i < ns && sp[i] == 0.0f) i++;
-        if (i == ns) atomic_fetch_add_explicit(&gSilentFrames, frames, memory_order_relaxed);
+        if (i == ns) {
+            atomic_fetch_add_explicit(&gSilentFrames, frames, memory_order_relaxed);
+            silentRun = atomic_load_explicit(&gSilentRunFrames, memory_order_relaxed) + frames;
+            atomic_store_explicit(&gSilentRunFrames, silentRun, memory_order_relaxed);
+        } else {
+            atomic_store_explicit(&gSilentRunFrames, 0, memory_order_relaxed);
+        }
     }
 
     // atomic に読んで __unsafe_unretained で受ける。理由は gHandlerPtr の宣言のところ。
     // ここで strong なローカルに受け直すと retain/release が復活するので書き換えないこと。
     void *hp = atomic_load_explicit(&gHandlerPtr, memory_order_acquire);
-    if (hp) {
+    if (hp && silentRun <= 48000) {
         __unsafe_unretained EffeTuneSampleHandler h = (__bridge EffeTuneSampleHandler)hp;
         // ストリームのフォーマットはインターリーブの float32 x2。
         // Passthrough 側が非インターリーブを期待しているので、

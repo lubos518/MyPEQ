@@ -274,14 +274,20 @@ public struct ContentView: View {
         if audioEngine.isLoopbackDetected {
             return "Loopback"
         }
-        if !audioEngine.isEngineRunning && audioEngine.lastErrorMessage != nil {
+        if !audioEngine.isEngineRunning && !audioEngine.isEcoStandby && audioEngine.lastErrorMessage != nil {
             return "Audio Error"
         }
         if audioEngine.isStreamingAudio {
             return "Streaming"
         }
+        if audioEngine.isEcoStandby {
+            return "Standby"
+        }
         if !audioEngine.isEngineRunning {
             return "Starting"
+        }
+        if audioEngine.isIdleHibernating {
+            return "Idle"
         }
         return audioEngine.isReceiverListening ? "Ready" : "Starting"
     }
@@ -290,11 +296,14 @@ public struct ContentView: View {
         if audioEngine.isLoopbackDetected {
             return .orange
         }
-        if !audioEngine.isEngineRunning && audioEngine.lastErrorMessage != nil {
+        if !audioEngine.isEngineRunning && !audioEngine.isEcoStandby && audioEngine.lastErrorMessage != nil {
             return .orange
         }
         if audioEngine.isStreamingAudio {
             return .green
+        }
+        if audioEngine.isEcoStandby {
+            return .secondary
         }
         return (audioEngine.isReceiverListening && audioEngine.isEngineRunning) ? .accentColor : .secondary
     }
@@ -315,11 +324,12 @@ public struct ContentView: View {
 
     private var savedProfilesSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
+            HStack(spacing: 5) {
                 Label("Profiles", systemImage: "slider.horizontal.3")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
 
                 Button {
                     profileStore.isAutoSwitchEnabled.toggle()
@@ -327,7 +337,7 @@ public struct ContentView: View {
                     Label("Auto", systemImage: "headphones")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(profileStore.isAutoSwitchEnabled ? Color.accentColor : Color.secondary)
-                        .padding(.horizontal, 7)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(
                             Capsule().fill(
@@ -342,9 +352,30 @@ public struct ContentView: View {
                 .accessibilityLabel("Auto-switch profile by headphones")
                 .accessibilityValue(profileStore.isAutoSwitchEnabled ? "On" : "Off")
 
-                Spacer(minLength: 4)
+                Button {
+                    audioEngine.isEcoModeEnabled.toggle()
+                } label: {
+                    Label("Eco", systemImage: "leaf.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(audioEngine.isEcoModeEnabled ? Color.green : Color.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(
+                                audioEngine.isEcoModeEnabled
+                                    ? Color.green.opacity(0.15)
+                                    : Color.primary.opacity(0.07)
+                            )
+                        )
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("Eco Standby when headphones disconnected")
+                .accessibilityValue(audioEngine.isEcoModeEnabled ? "On" : "Off")
 
-                HStack(spacing: 6) {
+                Spacer(minLength: 2)
+
+                HStack(spacing: 5) {
                     Button {
                         newCustomNameDraft = suggestedCustomSlotName()
                         isNewCustomAlertPresented = true

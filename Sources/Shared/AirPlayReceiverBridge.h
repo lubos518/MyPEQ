@@ -24,6 +24,9 @@ void MyPEQReceiverStop(void);
 /// Returns true while the receiver socket is listening.
 bool MyPEQReceiverIsRunning(void);
 
+/// Returns true while MyPEQExtension or a LocalLink sender has an open link peer.
+bool MyPEQReceiverHasPeer(void);
+
 /// Returns true while MyPEQExtension or a LocalLink sender is actively streaming PCM frames.
 bool MyPEQReceiverIsStreaming(void);
 
@@ -59,6 +62,7 @@ const char * _Nonnull MyPEQReceiverGetServiceName(void);
 
 @property (class, readonly) MyPEQAirPlayBridge *shared;
 @property (nonatomic, readonly) BOOL running;
+@property (nonatomic, readonly) BOOL hasPeer;
 @property (nonatomic, readonly) BOOL streaming;
 @property (nonatomic) double sampleRate;
 @property (nonatomic, readonly) uint64_t receivedFrames;

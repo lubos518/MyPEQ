@@ -1419,11 +1419,14 @@ static void ETAppendCandidate(ETConnectCandidate *arr, uint32_t *count,
 // 見に行くのは、相手が切れたとき（相手と待ち受けは同時に defunct になる）と、
 // 相手が居ないあいだの RX_PROBE_NS
 // ごと。止められていたあいだに期限が来ていれば、 戻った直後に 1 回撃つ。
-#define RX_PROBE_NS (5ull * NSEC_PER_SEC)
-#define RX_PROBE_LEEWAY_NS (1ull * NSEC_PER_SEC)
+#define RX_PROBE_NS (30ull * NSEC_PER_SEC)
+#define RX_PROBE_LEEWAY_NS (10ull * NSEC_PER_SEC)
 // 作ってからこの時間のうちに捨てた待ち受けは、作り直しの間を倍にしていく（30
 // 秒まで）。
 #define RX_RELISTEN_QUICK_NS (10ull * NSEC_PER_SEC)
+
+NSNotificationName const ETLinkReceiverStateDidChangeNotification =
+    @"ETLinkReceiverStateDidChangeNotification";
 
 @implementation ETLinkReceiver {
   int _listenFd;
@@ -1476,6 +1479,7 @@ static void ETAppendCandidate(ETConnectCandidate *arr, uint32_t *count,
   _Atomic uint32_t _sampleRateHz;
   _Atomic uint64_t _lastDirectPushNs;
   _Atomic uint64_t _lastUdpRxNs;
+  _Atomic uint64_t _lastPacketRxNs;
   _Atomic bool _directSessionActive;
 }
 
@@ -1538,6 +1542,24 @@ static void ETAppendCandidate(ETConnectCandidate *arr, uint32_t *count,
   if (last == 0)
     return NO;
   return (now >= last) && ((now - last) < NSEC_PER_SEC);
+}
+
+- (BOOL)activelyReceiving {
+  if (!self.hasPeer)
+    return NO;
+  uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+  uint64_t lastRx = atomic_load_explicit(&_lastPacketRxNs, memory_order_acquire);
+  if (lastRx != 0 && now >= lastRx && (now - lastRx) < (1500ull * NSEC_PER_MSEC))
+    return YES;
+  return (self.bufferedFrames > 0);
+}
+
+- (void)notifyStateChanged {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:ETLinkReceiverStateDidChangeNotification
+                      object:nil];
+  });
 }
 
 /// 溜まりの方針が持つ状態（狙い 1024 / 2048、枯れ・切り詰めの数、溜め直し）。
@@ -1905,6 +1927,7 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
   atomic_store_explicit(&_directSessionActive, false, memory_order_relaxed);
   atomic_store_explicit(&_lastDirectPushNs, 0, memory_order_release);
   atomic_store_explicit(&_lastUdpRxNs, 0, memory_order_release);
+  atomic_store_explicit(&_lastPacketRxNs, 0, memory_order_release);
   atomic_store_explicit(&_listeningAtomic, false, memory_order_release);
   atomic_store_explicit(&_hasPeerAtomic, false, memory_order_release);
   dispatch_async(_q, ^{
@@ -1960,6 +1983,14 @@ static ETLinkJitter gJitter = ET_LINK_JITTER_INIT;
   atomic_store_explicit(&_w, w + count, memory_order_release);
   atomic_fetch_add_explicit(&_receivedFramesAtomic, count / 2,
                             memory_order_relaxed);
+
+  uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+  uint64_t prev =
+      atomic_exchange_explicit(&_lastPacketRxNs, now, memory_order_release);
+  if (prev == 0 ||
+      (now > prev && (now - prev) >= (1500ull * NSEC_PER_MSEC))) {
+    [self notifyStateChanged];
+  }
 
   // ここで出さないと、同期ずれを伴わない非有限値（送り手側で既に壊れている音）が
   // 黙って 0 に置き換わる。consume 側の bad=
@@ -2072,6 +2103,9 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
   }
   _peerFd = c;
   atomic_store_explicit(&_hasPeerAtomic, true, memory_order_release);
+  atomic_store_explicit(&_lastPacketRxNs,
+                        clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),
+                        memory_order_release);
   _rxLen = 0; // 前の相手の書きかけを新しいストリームに混ぜない
   _receivedAtAccept =
       atomic_load_explicit(&_receivedFramesAtomic, memory_order_relaxed);
@@ -2099,6 +2133,7 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
   dispatch_resume(_peerSrc);
 
   [self suspendAcceptSourcesOnQueue];
+  [self notifyStateChanged];
 }
 
 /// fd が尽きたときに、待ち受けの通知を 1 秒止める。_q の上で呼ぶ。
@@ -2365,6 +2400,7 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
   }
   _peerFd = -1;
   atomic_store_explicit(&_hasPeerAtomic, false, memory_order_release);
+  atomic_store_explicit(&_lastPacketRxNs, 0, memory_order_release);
   _rxLen = 0;
   // suspend 中の source は cancel handler が呼ばれない。待ち受けの再開は
   // 次の接続を受けるためだけでなく、stop で畳むための resume でもある。
@@ -2378,11 +2414,27 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
         _probeSrc, dispatch_time(DISPATCH_TIME_NOW, (int64_t)RX_PROBE_NS),
         RX_PROBE_NS, RX_PROBE_LEEWAY_NS);
   }
+  [self notifyStateChanged];
 }
 
 - (uint32_t)readInterleaved:(float *)out frames:(uint32_t)frames {
   uint64_t w = atomic_load_explicit(&_w, memory_order_acquire);
   uint64_t r = _r;
+  if (w <= r) {
+    uint64_t lastRx =
+        atomic_load_explicit(&_lastPacketRxNs, memory_order_acquire);
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    if (!self.hasPeer || lastRx == 0 ||
+        (now > lastRx && (now - lastRx) > (250ull * NSEC_PER_MSEC))) {
+      _r = 0;
+      atomic_store_explicit(&gJitter.refilling, false, memory_order_relaxed);
+      atomic_store_explicit(&gJitter.refillWaits, 0, memory_order_relaxed);
+      if (out && frames > 0) {
+        memset(out, 0, (size_t)frames * 2u * sizeof(float));
+      }
+      return 0;
+    }
+  }
   // 貼り直し・溜まりすぎの切り詰め・溜め直し・枯れの数え方・2048 への逃げは
   // ETLinkJitterRead の中（説明もそちら）。ここは状態を渡してログを書くだけ。
   //
@@ -2446,9 +2498,9 @@ static void ETLinkReceiverTakeChunk(void *ctx, const uint8_t *payload,
   atomic_store_explicit(&_w, w + (uint64_t)frames * 2u, memory_order_release);
   atomic_fetch_add_explicit(&_receivedFramesAtomic, (uint64_t)frames,
                             memory_order_relaxed);
-  atomic_store_explicit(&_lastDirectPushNs,
-                        clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),
-                        memory_order_release);
+  uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+  atomic_store_explicit(&_lastDirectPushNs, now, memory_order_release);
+  atomic_store_explicit(&_lastPacketRxNs, now, memory_order_release);
 }
 
 @end
