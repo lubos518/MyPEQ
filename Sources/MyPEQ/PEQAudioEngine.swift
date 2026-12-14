@@ -8,6 +8,12 @@ import Foundation
 import Network
 import os
 
+private func myPEQDSPHibernationTrampoline(_ hibernating: Bool) {
+    Task { @MainActor in
+        PEQAudioEngine.shared.handleRenderHibernationChange(hibernating)
+    }
+}
+
 @MainActor
 public final class PEQAudioEngine: ObservableObject {
     public static let shared = PEQAudioEngine()
@@ -151,11 +157,7 @@ public final class PEQAudioEngine: ObservableObject {
         sampleRate = sessionRate > 0 ? sessionRate : Self.linkFixedSampleRate
         MyPEQReceiverSetSampleRate(Self.linkFixedSampleRate)
 
-        let started = MyPEQDSPStart(Self.linkFixedSampleRate) { hibernating in
-            Task { @MainActor in
-                PEQAudioEngine.shared.handleRenderHibernationChange(hibernating)
-            }
-        }
+        let started = MyPEQDSPStart(Self.linkFixedSampleRate, myPEQDSPHibernationTrampoline)
         isEngineRunning = started
         isIdleHibernating = false
 
@@ -406,7 +408,7 @@ public final class PEQAudioEngine: ObservableObject {
         logger.notice("PEQAudioEngine entered Eco Standby (no headphones & no active stream)")
     }
 
-    private func handleRenderHibernationChange(_ hibernating: Bool) {
+    func handleRenderHibernationChange(_ hibernating: Bool) {
         if isIdleHibernating != hibernating {
             isIdleHibernating = hibernating
         }

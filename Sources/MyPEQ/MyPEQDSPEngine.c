@@ -3,7 +3,6 @@
 //  Zero Objective-C / Swift / malloc / locks on the audio render thread.
 
 #include "MyPEQDSPEngine.h"
-#include "AirPlayReceiverBridge.h"
 
 #include <AudioToolbox/AudioToolbox.h>
 #include <dispatch/dispatch.h>
@@ -11,6 +10,12 @@
 #include <os/log.h>
 #include <stdatomic.h>
 #include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+extern uint32_t MyPEQReceiverReadPCM(float *outInterleavedStereo, uint32_t frameCount);
 
 #define MYPEQ_MAX_RENDER_FRAMES 8192U
 #define MYPEQ_HIBERNATE_SILENT_FRAMES 96000ULL
@@ -40,13 +45,17 @@ typedef struct {
     double z2R;
 } MyPEQBiquadState;
 
+static os_log_t gDSPLog = NULL;
+
+static void MyPEQInitDSPLog(void *context) {
+    (void)context;
+    gDSPLog = os_log_create("cz.lubos.mypeq", "dsp-engine");
+}
+
 static os_log_t MyPEQDSPLog(void) {
-    static os_log_t logger;
     static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        logger = os_log_create("cz.lubos.mypeq", "dsp-engine");
-    });
-    return logger;
+    dispatch_once_f(&onceToken, NULL, MyPEQInitDSPLog);
+    return gDSPLog;
 }
 
 // Triple-buffered lock-free parameter slots (producer writes main thread, consumer reads RT thread).
@@ -332,7 +341,15 @@ static OSStatus MyPEQRemoteIORenderCallback(
     return noErr;
 }
 
-bool MyPEQDSPStart(double sampleRate, MyPEQHibernationCallback onHibernationChange) {
+static void MyPEQHibernateDispatchHandler(void *context) {
+    (void)context;
+    int ev = atomic_exchange_explicit(&gPendingHibernationEvent, 0, memory_order_acq_rel);
+    if (ev != 0 && gHibernationCallback != NULL) {
+        gHibernationCallback(ev == 1);
+    }
+}
+
+bool MyPEQDSPStart(double sampleRate, MyPEQHibernationCallback _Nullable onHibernationChange) {
     if (atomic_load_explicit(&gRunning, memory_order_acquire) && gRemoteIOUnit != NULL) {
         gHibernationCallback = onHibernationChange;
         return true;
@@ -353,12 +370,7 @@ bool MyPEQDSPStart(double sampleRate, MyPEQHibernationCallback onHibernationChan
     if (gHibernateSource == NULL) {
         gHibernateSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_OR, 0, 0, dispatch_get_main_queue());
         if (gHibernateSource != NULL) {
-            dispatch_source_set_event_handler(gHibernateSource, ^{
-                int ev = atomic_exchange_explicit(&gPendingHibernationEvent, 0, memory_order_acq_rel);
-                if (ev != 0 && gHibernationCallback != NULL) {
-                    gHibernationCallback(ev == 1);
-                }
-            });
+            dispatch_source_set_event_handler_f(gHibernateSource, MyPEQHibernateDispatchHandler);
             dispatch_resume(gHibernateSource);
         }
     }
@@ -507,7 +519,7 @@ bool MyPEQDSPIsHibernating(void) {
     return atomic_load_explicit(&gHibernating, memory_order_acquire);
 }
 
-void MyPEQDSPUpdateBands(double preampDB, const MyPEQBandSpec *bands, uint32_t bandCount) {
+void MyPEQDSPUpdateBands(double preampDB, const MyPEQBandSpec * _Nullable bands, uint32_t bandCount) {
     const uint32_t activeIdx = atomic_load_explicit(&gActiveSlot, memory_order_acquire);
     const uint32_t renderIdx = atomic_load_explicit(&gRenderSlot, memory_order_acquire);
 

@@ -30,7 +30,7 @@ typedef struct {
 typedef void (*MyPEQHibernationCallback)(bool hibernating);
 
 /// Starts the direct RemoteIO Output AudioUnit at `sampleRate` (e.g. 48000.0 Hz).
-bool MyPEQDSPStart(double sampleRate, MyPEQHibernationCallback onHibernationChange);
+bool MyPEQDSPStart(double sampleRate, MyPEQHibernationCallback _Nullable onHibernationChange);
 
 /// Stops and disposes the RemoteIO AudioUnit cleanly.
 void MyPEQDSPStop(void);
@@ -51,7 +51,7 @@ void MyPEQDSPSetLimiterEnabled(bool enabled);
 bool MyPEQDSPIsHibernating(void);
 
 /// Lock-free update of preamp (dB) and up to MYPEQ_DSP_MAX_BANDS RBJ biquad bands.
-void MyPEQDSPUpdateBands(double preampDB, const MyPEQBandSpec *bands, uint32_t bandCount);
+void MyPEQDSPUpdateBands(double preampDB, const MyPEQBandSpec * _Nullable bands, uint32_t bandCount);
 
 #ifdef __cplusplus
 }
