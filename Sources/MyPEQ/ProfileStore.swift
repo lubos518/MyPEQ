@@ -229,11 +229,13 @@ public final class ProfileStore: ObservableObject {
         PEQAudioEngine.shared.apply(profile: combinedActiveProfile)
     }
 
-    public func setPreamp(for id: UUID, db: Float) {
+    public func setPreamp(for id: UUID, db: Float, persist: Bool = true) {
         guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
         let stepped = (EQProfile.clampPreamp(db) * 10.0).rounded() / 10.0
         profiles[index].preampDB = stepped
-        save()
+        if persist {
+            save()
+        }
         if activeProfileIDs.contains(id) {
             PEQAudioEngine.shared.apply(profile: combinedActiveProfile)
         }
@@ -253,13 +255,15 @@ public final class ProfileStore: ObservableObject {
         }
     }
 
-    public func updateBand(in profileID: UUID, band: EQBand) {
+    public func updateBand(in profileID: UUID, band: EQBand, persist: Bool = true) {
         guard let profileIndex = profiles.firstIndex(where: { $0.id == profileID }),
               let bandIndex = profiles[profileIndex].bands.firstIndex(where: { $0.id == band.id }) else {
             return
         }
         profiles[profileIndex].bands[bandIndex] = band
-        save()
+        if persist {
+            save()
+        }
         if activeProfileIDs.contains(profileID) {
             PEQAudioEngine.shared.apply(profile: combinedActiveProfile)
         }

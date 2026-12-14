@@ -1,274 +1,418 @@
 //  FrequencyResponseGraph.swift
-//  Interactive 20 Hz - 20 kHz logarithmic parametric frequency response Canvas with Preamp line.
+//  Stark OLED #000000 interactive logarithmic frequency response visualizer (20 Hz – 20 kHz, ±18 dB).
 
 import SwiftUI
 
 public struct FrequencyResponseGraph: View {
-    public let profile: EQProfile?
+    public let profile: EQProfile
     public let sampleRate: Double
-    public let isMasterEnabled: Bool
-    public let stackedProfileCount: Int
+    public let editableBands: [EQBand]
+    public let selectedBandID: UUID?
+    public let onSelectBand: ((UUID) -> Void)?
+    public let onDragBand: ((UUID, Float, Float, Bool) -> Void)?
 
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var draggingBandID: UUID?
 
-    private let minFreq: Double = 20.0
-    private let maxFreq: Double = 20000.0
-    private let minDB: Double = -18.0
-    private let maxDB: Double = 18.0
-    private let gridFrequencies: [Double] = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]
-    private let gridDecibels: [Double] = [12, 6, 0, -6, -12]
+    private static let minFreq: Double = 20.0
+    private static let maxFreq: Double = 20000.0
+    private static let minDB: Double = -18.0
+    private static let maxDB: Double = 18.0
+
+    private static let freqGridLines: [(hz: Double, label: String)] = [
+        (20, "20"),
+        (50, "50"),
+        (100, "100"),
+        (200, "200"),
+        (500, "500"),
+        (1000, "1k"),
+        (2000, "2k"),
+        (5000, "5k"),
+        (10000, "10k"),
+        (20000, "20k")
+    ]
+
+    private static let dbGridLines: [Double] = [-18, -12, -6, 0, 6, 12, 18]
 
     public init(
-        profile: EQProfile?,
-        sampleRate: Double,
-        isMasterEnabled: Bool,
-        stackedProfileCount: Int = 1
+        profile: EQProfile,
+        sampleRate: Double = 48000.0,
+        editableBands: [EQBand] = [],
+        selectedBandID: UUID? = nil,
+        onSelectBand: ((UUID) -> Void)? = nil,
+        onDragBand: ((UUID, Float, Float, Bool) -> Void)? = nil
     ) {
         self.profile = profile
         self.sampleRate = sampleRate
-        self.isMasterEnabled = isMasterEnabled
-        self.stackedProfileCount = stackedProfileCount
+        self.editableBands = editableBands
+        self.selectedBandID = selectedBandID
+        self.onSelectBand = onSelectBand
+        self.onDragBand = onDragBand
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            headerRow
+        VStack(spacing: 0) {
+            hudHeader
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
 
-            Canvas { context, size in
-                let plotRect = CGRect(
-                    x: 36,
-                    y: 10,
-                    width: max(size.width - 44, 40),
-                    height: max(size.height - 32, 40)
+            GeometryReader { geometry in
+                let plotRect = plotBounds(for: geometry.size)
+
+                Canvas { context, _ in
+                    drawGrid(in: &context, plotRect: plotRect)
+                    drawPreampLine(in: &context, plotRect: plotRect)
+                    drawCurve(in: &context, plotRect: plotRect)
+                    drawSelectedCrosshair(in: &context, plotRect: plotRect)
+                    drawBandNodes(in: &context, plotRect: plotRect)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            handleDragChanged(value, in: plotRect)
+                        }
+                        .onEnded { value in
+                            handleDragEnded(value, in: plotRect)
+                        }
                 )
-
-                drawGrid(in: &context, plotRect: plotRect)
-                drawPreampLine(in: &context, plotRect: plotRect)
-                drawResponseCurve(in: &context, plotRect: plotRect)
-                drawBandNodes(in: &context, plotRect: plotRect)
-                drawAxisLabels(in: &context, plotRect: plotRect)
             }
-            .frame(height: 196)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(accessibilitySummary)
         }
-        .padding(16)
-        .liquidGlassCard(cornerRadius: 20)
+        .background(CrimsonTheme.canvas)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilitySummary)
     }
 
-    private var headerRow: some View {
+    // MARK: - HUD Header
+
+    private var hudHeader: some View {
         HStack(spacing: 8) {
-            Label("Frequency Response", systemImage: "chart.xyaxis.line")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
+            if let activeID = draggingBandID ?? selectedBandID,
+               let index = editableBands.firstIndex(where: { $0.id == activeID }) {
+                let band = editableBands[index]
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(band.isEnabled ? CrimsonTheme.crimson : CrimsonTheme.textTertiary)
+                        .frame(width: 6, height: 6)
 
-            Spacer(minLength: 4)
+                    Text("B\(index + 1) \(band.type.shortLabel)")
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(CrimsonTheme.textPrimary)
 
-            if let profile {
-                if isMasterEnabled {
-                    HStack(spacing: 6) {
-                        if stackedProfileCount > 1 {
-                            Text("\(stackedProfileCount) Stacked")
-                                .font(.caption2.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(Color.accentColor)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(Color(.tertiarySystemFill)))
-                        }
+                    Text("•")
+                        .foregroundStyle(CrimsonTheme.textTertiary)
 
-                        Text(String(format: "Preamp %+.1f dB", profile.preampDB))
-                            .font(.caption.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Color(.tertiarySystemFill)))
-                    }
-                    .lineLimit(1)
-                } else {
-                    Label("Bypassed (0.0 dB)", systemImage: "pause.circle")
-                        .font(.caption.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    Text(formatHz(band.frequency))
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(CrimsonTheme.textPrimary)
+
+                    Text("•")
+                        .foregroundStyle(CrimsonTheme.textTertiary)
+
+                    Text(String(format: "%+.1f dB", band.gain))
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(band.isEnabled ? CrimsonTheme.crimson : CrimsonTheme.textSecondary)
+
+                    Text("•")
+                        .foregroundStyle(CrimsonTheme.textTertiary)
+
+                    Text(String(format: "Q %.2f", band.q))
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(CrimsonTheme.textSecondary)
                 }
             } else {
-                Text("Flat Reference")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                Text("20 HZ – 20 KHZ")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundStyle(CrimsonTheme.textTertiary)
             }
+
+            Spacer(minLength: 8)
+
+            Text(String(format: "PRE %+.1f dB", profile.preampDB))
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(abs(profile.preampDB) > 0.05 ? CrimsonTheme.textSecondary : CrimsonTheme.textTertiary)
         }
+        .lineLimit(1)
     }
 
-    private var accessibilitySummary: String {
-        guard let profile else {
-            return "Frequency response graph showing flat zero decibel response."
-        }
-        if !isMasterEnabled {
-            return "Frequency response graph. Master EQ is bypassed, effective output is 0.0 dB."
-        }
-        return String(
-            format: "Frequency response graph for %@, Preamp %.1f decibels, %d active filters.",
-            profile.name,
-            profile.preampDB,
-            profile.enabledBandCount
+    // MARK: - Coordinate Mapping
+
+    private func plotBounds(for size: CGSize) -> CGRect {
+        let left: CGFloat = 28
+        let right: CGFloat = 10
+        let top: CGFloat = 10
+        let bottom: CGFloat = 20
+        return CGRect(
+            x: left,
+            y: top,
+            width: max(size.width - left - right, 10),
+            height: max(size.height - top - bottom, 10)
         )
     }
 
-    private func xPosition(for freq: Double, in rect: CGRect) -> CGFloat {
-        let clamped = min(max(freq, minFreq), maxFreq)
-        let norm = (log10(clamped) - log10(minFreq)) / (log10(maxFreq) - log10(minFreq))
-        return rect.minX + CGFloat(norm) * rect.width
+    private func xPosition(forFrequency hz: Double, in rect: CGRect) -> CGFloat {
+        let clamped = min(max(hz, Self.minFreq), Self.maxFreq)
+        let logMin = log10(Self.minFreq)
+        let logMax = log10(Self.maxFreq)
+        let ratio = (log10(clamped) - logMin) / (logMax - logMin)
+        return rect.minX + CGFloat(ratio) * rect.width
     }
 
-    private func yPosition(for db: Double, in rect: CGRect) -> CGFloat {
-        let clamped = min(max(db, minDB), maxDB)
-        let norm = (clamped - minDB) / (maxDB - minDB)
-        return rect.maxY - CGFloat(norm) * rect.height
+    private func frequency(forX x: CGFloat, in rect: CGRect) -> Float {
+        let ratio = min(max(Double((x - rect.minX) / max(rect.width, 1)), 0.0), 1.0)
+        let logMin = log10(Self.minFreq)
+        let logMax = log10(Self.maxFreq)
+        let hz = pow(10.0, logMin + ratio * (logMax - logMin))
+        return EQBand.clampFrequency(Float(hz))
     }
+
+    private func yPosition(forDB db: Double, in rect: CGRect) -> CGFloat {
+        let clamped = min(max(db, Self.minDB), Self.maxDB)
+        let ratio = (Self.maxDB - clamped) / (Self.maxDB - Self.minDB)
+        return rect.minY + CGFloat(ratio) * rect.height
+    }
+
+    private func db(forY y: CGFloat, in rect: CGRect) -> Float {
+        let ratio = min(max(Double((y - rect.minY) / max(rect.height, 1)), 0.0), 1.0)
+        let rawDB = Self.maxDB - ratio * (Self.maxDB - Self.minDB)
+        let stepped = (rawDB * 10.0).rounded() / 10.0
+        return EQBand.clampGain(Float(stepped))
+    }
+
+    // MARK: - Canvas Drawing
 
     private func drawGrid(in context: inout GraphicsContext, plotRect: CGRect) {
-        let minorLineColor = Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.07)
-        let zeroLineColor = Color.primary.opacity(colorScheme == .dark ? 0.28 : 0.22)
-
-        for freq in gridFrequencies {
-            let x = xPosition(for: freq, in: plotRect)
-            var path = Path()
-            path.move(to: CGPoint(x: x, y: plotRect.minY))
-            path.addLine(to: CGPoint(x: x, y: plotRect.maxY))
-            context.stroke(path, with: .color(minorLineColor), lineWidth: 0.75)
-        }
-
-        for db in gridDecibels {
-            let y = yPosition(for: db, in: plotRect)
+        // Horizontal dB lines
+        for db in Self.dbGridLines {
+            let y = yPosition(forDB: db, in: plotRect)
             var path = Path()
             path.move(to: CGPoint(x: plotRect.minX, y: y))
             path.addLine(to: CGPoint(x: plotRect.maxX, y: y))
+
             let isZero = db == 0
             context.stroke(
                 path,
-                with: .color(isZero ? zeroLineColor : minorLineColor),
-                lineWidth: isZero ? 1.1 : 0.75
+                with: .color(isZero ? Color.white.opacity(0.24) : CrimsonTheme.hairline),
+                lineWidth: isZero ? 0.9 : 0.5
+            )
+
+            if db == 18 || db == 0 || db == -18 || db == 12 || db == -12 {
+                let label = db > 0 ? "+\(Int(db))" : "\(Int(db))"
+                let text = Text(label)
+                    .font(.system(size: 8.5, weight: isZero ? .bold : .medium, design: .monospaced))
+                    .foregroundColor(isZero ? Color.white.opacity(0.58) : Color.white.opacity(0.32))
+                context.draw(
+                    text,
+                    at: CGPoint(x: plotRect.minX - 4, y: y),
+                    anchor: .trailing
+                )
+            }
+        }
+
+        // Vertical logarithmic frequency lines
+        for tick in Self.freqGridLines {
+            let x = xPosition(forFrequency: tick.hz, in: plotRect)
+            var path = Path()
+            path.move(to: CGPoint(x: x, y: plotRect.minY))
+            path.addLine(to: CGPoint(x: x, y: plotRect.maxY))
+
+            let isMajor = tick.hz == 100 || tick.hz == 1000 || tick.hz == 10000
+            context.stroke(
+                path,
+                with: .color(isMajor ? Color.white.opacity(0.14) : CrimsonTheme.hairline),
+                lineWidth: 0.5
+            )
+
+            let anchor: UnitPoint = tick.hz == 20 ? .leading : (tick.hz == 20000 ? .trailing : .center)
+            let labelX: CGFloat = tick.hz == 20 ? max(x, plotRect.minX) : (tick.hz == 20000 ? min(x, plotRect.maxX) : x)
+            let text = Text(tick.label)
+                .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                .foregroundColor(Color.white.opacity(0.36))
+            context.draw(
+                text,
+                at: CGPoint(x: labelX, y: plotRect.maxY + 10),
+                anchor: anchor
             )
         }
     }
 
     private func drawPreampLine(in context: inout GraphicsContext, plotRect: CGRect) {
-        let preampDB = isMasterEnabled ? Double(profile?.preampDB ?? 0.0) : 0.0
-        guard abs(preampDB) >= 0.05 || !isMasterEnabled else { return }
+        let preamp = Double(profile.preampDB)
+        guard abs(preamp) > 0.05 else { return }
 
-        let y = yPosition(for: preampDB, in: plotRect)
+        let y = yPosition(forDB: preamp, in: plotRect)
         var path = Path()
         path.move(to: CGPoint(x: plotRect.minX, y: y))
         path.addLine(to: CGPoint(x: plotRect.maxX, y: y))
 
-        let lineColor = isMasterEnabled ? Color.orange.opacity(0.85) : Color.secondary.opacity(0.55)
         context.stroke(
             path,
-            with: .color(lineColor),
-            style: StrokeStyle(lineWidth: 1.25, dash: [5, 4])
+            with: .color(Color.white.opacity(0.34)),
+            style: StrokeStyle(lineWidth: 0.8, dash: [4, 4])
         )
     }
 
-    private func drawResponseCurve(in context: inout GraphicsContext, plotRect: CGRect) {
-        let samples = 180
-        var curvePath = Path()
-        var points: [CGPoint] = []
-        points.reserveCapacity(samples + 1)
+    private func drawCurve(in context: inout GraphicsContext, plotRect: CGRect) {
+        let steps = max(Int(plotRect.width / 2), 140)
+        let logMin = log10(Self.minFreq)
+        let logMax = log10(Self.maxFreq)
 
-        let logMin = log10(minFreq)
-        let logMax = log10(maxFreq)
-
-        for step in 0...samples {
-            let t = Double(step) / Double(samples)
-            let freq = pow(10.0, logMin + t * (logMax - logMin))
-            let db: Double
-            if let profile, isMasterEnabled {
-                db = APOParser.magnitudeResponseDB(
-                    profile: profile,
-                    atFrequency: freq,
-                    sampleRate: sampleRate,
-                    includePreamp: true
-                )
-            } else {
-                db = 0.0
-            }
-
-            let pt = CGPoint(
-                x: plotRect.minX + CGFloat(t) * plotRect.width,
-                y: yPosition(for: db, in: plotRect)
-            )
-            points.append(pt)
-            if step == 0 {
-                curvePath.move(to: pt)
-            } else {
-                curvePath.addLine(to: pt)
-            }
-        }
-
-        let baselineY = yPosition(for: 0.0, in: plotRect)
-        if let first = points.first, let last = points.last, isMasterEnabled {
-            var fillPath = curvePath
-            fillPath.addLine(to: CGPoint(x: last.x, y: baselineY))
-            fillPath.addLine(to: CGPoint(x: first.x, y: baselineY))
-            fillPath.closeSubpath()
-
-            context.fill(fillPath, with: .color(Color.accentColor.opacity(0.06)))
-        }
-
-        let strokeColor = isMasterEnabled ? Color.accentColor : Color.secondary.opacity(0.6)
-        let strokeStyle = isMasterEnabled
-            ? StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
-            : StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [4, 4])
-        context.stroke(curvePath, with: .color(strokeColor), style: strokeStyle)
-    }
-
-    private func drawBandNodes(in context: inout GraphicsContext, plotRect: CGRect) {
-        guard isMasterEnabled, let profile else { return }
-
-        for band in profile.bands.prefix(APOParser.maxHardwareBands) where band.isEnabled {
-            let x = xPosition(for: Double(band.frequency), in: plotRect)
-            let db = APOParser.magnitudeResponseDB(
+        var path = Path()
+        for step in 0...steps {
+            let ratio = Double(step) / Double(steps)
+            let freq = pow(10.0, logMin + ratio * (logMax - logMin))
+            let responseDB = APOParser.magnitudeResponseDB(
                 profile: profile,
-                atFrequency: Double(band.frequency),
+                atFrequency: freq,
                 sampleRate: sampleRate,
                 includePreamp: true
             )
-            let y = yPosition(for: db, in: plotRect)
-            let dotRect = CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7)
-            let dotColor: Color = band.gain >= 0 ? .accentColor : .cyan
-            context.fill(Path(ellipseIn: dotRect), with: .color(dotColor))
-            context.stroke(Path(ellipseIn: dotRect), with: .color(Color(.systemBackground)), lineWidth: 1.0)
+            let x = plotRect.minX + CGFloat(ratio) * plotRect.width
+            let y = yPosition(forDB: responseDB, in: plotRect)
+
+            if step == 0 {
+                path.move(to: CGPoint(x: x, y: y))
+            } else {
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
+        }
+
+        // Pure surgical crimson line with zero area shading beneath
+        context.stroke(
+            path,
+            with: .color(CrimsonTheme.crimson),
+            style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+        )
+    }
+
+    private func drawSelectedCrosshair(in context: inout GraphicsContext, plotRect: CGRect) {
+        let activeID = draggingBandID ?? selectedBandID
+        guard let activeID,
+              let band = editableBands.prefix(APOParser.maxHardwareBands).first(where: { $0.id == activeID }) else {
+            return
+        }
+
+        let x = xPosition(forFrequency: Double(band.frequency), in: plotRect)
+        let y = yPosition(forDB: Double(band.gain), in: plotRect)
+
+        var vPath = Path()
+        vPath.move(to: CGPoint(x: x, y: plotRect.minY))
+        vPath.addLine(to: CGPoint(x: x, y: plotRect.maxY))
+        context.stroke(vPath, with: .color(Color.white.opacity(0.20)), lineWidth: 0.6)
+
+        var hPath = Path()
+        hPath.move(to: CGPoint(x: plotRect.minX, y: y))
+        hPath.addLine(to: CGPoint(x: plotRect.maxX, y: y))
+        context.stroke(hPath, with: .color(Color.white.opacity(0.20)), lineWidth: 0.6)
+    }
+
+    private func drawBandNodes(in context: inout GraphicsContext, plotRect: CGRect) {
+        let visibleBands = Array(editableBands.prefix(APOParser.maxHardwareBands))
+        let activeID = draggingBandID ?? selectedBandID
+
+        // Draw unselected nodes first so selected node renders on top
+        for (index, band) in visibleBands.enumerated() where band.id != activeID {
+            drawNode(band: band, number: index + 1, isSelected: false, in: &context, plotRect: plotRect)
+        }
+        if let activeID, let selectedIdx = visibleBands.firstIndex(where: { $0.id == activeID }) {
+            drawNode(
+                band: visibleBands[selectedIdx],
+                number: selectedIdx + 1,
+                isSelected: true,
+                in: &context,
+                plotRect: plotRect
+            )
         }
     }
 
-    private func drawAxisLabels(in context: inout GraphicsContext, plotRect: CGRect) {
-        let labelFont = Font.caption2.monospacedDigit()
-        let labelColor = Color.secondary
+    private func drawNode(
+        band: EQBand,
+        number: Int,
+        isSelected: Bool,
+        in context: inout GraphicsContext,
+        plotRect: CGRect
+    ) {
+        let x = xPosition(forFrequency: Double(band.frequency), in: plotRect)
+        let y = yPosition(forDB: Double(band.gain), in: plotRect)
+        let diameter: CGFloat = isSelected ? 20 : 16
+        let nodeRect = CGRect(
+            x: x - diameter / 2,
+            y: y - diameter / 2,
+            width: diameter,
+            height: diameter
+        )
+        let circle = Path(ellipseIn: nodeRect)
 
-        for db in [12.0, 0.0, -12.0] {
-            let y = yPosition(for: db, in: plotRect)
-            let label = db == 0 ? "0" : String(format: "%+.0f", db)
-            let resolved = context.resolve(Text(label).font(labelFont).foregroundStyle(labelColor))
-            context.draw(resolved, at: CGPoint(x: plotRect.minX - 6, y: y), anchor: .trailing)
+        if isSelected {
+            context.fill(circle, with: .color(band.isEnabled ? CrimsonTheme.crimson : Color(white: 0.22)))
+            context.stroke(circle, with: .color(Color.white), lineWidth: 1.5)
+        } else {
+            context.fill(circle, with: .color(Color.black))
+            context.stroke(
+                circle,
+                with: .color(band.isEnabled ? Color.white.opacity(0.88) : Color.white.opacity(0.32)),
+                lineWidth: 1.2
+            )
         }
 
-        let freqLabels: [(Double, String)] = [
-            (20, "20"),
-            (100, "100"),
-            (500, "500"),
-            (1000, "1k"),
-            (5000, "5k"),
-            (20000, "20k")
-        ]
-        for (freq, title) in freqLabels {
-            let x = xPosition(for: freq, in: plotRect)
-            let resolved = context.resolve(Text(title).font(labelFont).foregroundStyle(labelColor))
-            let anchor: UnitPoint = freq <= 25 ? .topLeading : (freq >= 18000 ? .topTrailing : .top)
-            context.draw(resolved, at: CGPoint(x: x, y: plotRect.maxY + 5), anchor: anchor)
+        let label = Text("\(number)")
+            .font(.system(size: isSelected ? 9.5 : 8.5, weight: .bold, design: .monospaced))
+            .foregroundColor(band.isEnabled || isSelected ? Color.white : Color.white.opacity(0.45))
+        context.draw(label, at: CGPoint(x: x, y: y), anchor: .center)
+    }
+
+    // MARK: - Gestures
+
+    private func handleDragChanged(_ value: DragGesture.Value, in plotRect: CGRect) {
+        let visibleBands = Array(editableBands.prefix(APOParser.maxHardwareBands))
+        guard !visibleBands.isEmpty else { return }
+
+        if draggingBandID == nil {
+            let touch = value.startLocation
+            var bestID: UUID?
+            var bestDist: CGFloat = 38.0
+
+            for band in visibleBands {
+                let bx = xPosition(forFrequency: Double(band.frequency), in: plotRect)
+                let by = yPosition(forDB: Double(band.gain), in: plotRect)
+                let dist = hypot(touch.x - bx, touch.y - by)
+                let bias: CGFloat = (band.id == selectedBandID) ? -4.0 : 0.0
+                if dist <= 38.0 && (dist + bias) < bestDist {
+                    bestDist = dist + bias
+                    bestID = band.id
+                }
+            }
+
+            guard let matchedID = bestID else { return }
+            draggingBandID = matchedID
+            onSelectBand?(matchedID)
         }
+
+        guard let activeID = draggingBandID else { return }
+        let newFreq = frequency(forX: value.location.x, in: plotRect)
+        let newGain = db(forY: value.location.y, in: plotRect)
+        onDragBand?(activeID, newFreq, newGain, false)
+    }
+
+    private func handleDragEnded(_ value: DragGesture.Value, in plotRect: CGRect) {
+        guard let activeID = draggingBandID else { return }
+        let newFreq = frequency(forX: value.location.x, in: plotRect)
+        let newGain = db(forY: value.location.y, in: plotRect)
+        draggingBandID = nil
+        onDragBand?(activeID, newFreq, newGain, true)
+    }
+
+    // MARK: - Formatting & Accessibility
+
+    private func formatHz(_ hz: Float) -> String {
+        if hz >= 1000 {
+            return String(format: "%.2f kHz", hz / 1000.0)
+        }
+        return String(format: "%.0f Hz", hz)
+    }
+
+    private var accessibilitySummary: String {
+        "Parametric EQ frequency response graph, 20 hertz to 20 kilohertz, preamp \(String(format: "%+.1f", profile.preampDB)) dB, \(profile.enabledBandCount) active bands."
     }
 }
